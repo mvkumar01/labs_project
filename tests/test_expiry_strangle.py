@@ -273,3 +273,24 @@ def test_expiring_codes_reads_the_expiry_column_and_caches_past_days(monkeypatch
     assert es.expiring_codes("NIFTY", "2026-06-02") == ["26602"] and len(calls) == 1       # cached
     assert es.expiring_codes("NIFTY", "2026-06-30") == ["26JUN"]                           # monthly: last Tuesday
     es._EXPIRING.clear()
+
+
+def test_n2_finds_an_expiry_whose_own_day_has_no_file(monkeypatch):
+    c = _close_series()
+    monkeypatch.setattr(es, "events", lambda und, start, end: [])
+    monkeypatch.setattr(es, "sessions", lambda und, start, end: [d for d in c.index if d != EXPIRY])
+    monkeypatch.setattr(es, "load_options_frame",
+                        lambda und, day, *, live_root, archive_root, columns=None: pd.DataFrame({"expiry": [CODE, "26609"]}))
+    assert n2.events("2026-05-01", "2026-06-05", c) == [(EXPIRY, CODE)]
+
+
+def test_n2_missing_expiry_day_file_still_settles(market, monkeypatch):
+    load = es.load_options_frame
+
+    def no_expiry_day(und, day, **kw):
+        if day == EXPIRY:
+            raise FileNotFoundError(day)
+        return load(und, day, **kw)
+    monkeypatch.setattr(es, "load_options_frame", no_expiry_day)
+    r = n2.simulate(EXPIRY, N2_ENTRY, CODE, _close_series())[0]
+    assert r["status"] == "closed" and EXPIRY in r["reason"] and r["worst_pair"] is not None

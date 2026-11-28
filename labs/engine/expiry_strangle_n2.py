@@ -100,6 +100,30 @@ def entry_day(close: pd.Series, expiry: str) -> str | None:
     return before[-N_SESSIONS] if len(before) >= N_SESSIONS else None
 
 
+def events(start: str, end: str, close: pd.Series) -> list[tuple[str, str]]:
+    """(expiry day, contract code). The 2-sigma book's scan finds an expiry from its own day's file; a trading day
+    with no file at all (the archive missed it) is checked against its entry day's file instead - settlement
+    only needs the official close."""
+    out = {e: code for e, _prev, code in es.events(UND, start, end)}
+    have = set(es.sessions(UND, start, end))
+    for day in close.index:
+        if not (start <= day <= end) or day in have or day in out or date.fromisoformat(day).weekday() >= 5:
+            continue
+        entry = entry_day(close, day)
+        if entry is None or entry not in have:
+            continue
+        try:
+            f = es.load_options_frame(UND, entry, live_root=es.SHARED_LIVE_DIR, archive_root=es.SHARED_ARCHIVE_DIR,
+                                      columns=["expiry"])
+        except Exception:                                             # noqa: BLE001
+            continue
+        codes = sorted({str(c).strip().upper() for c in f["expiry"].dropna().unique()})
+        hit = [c for c in codes if (d := es.expiry_date_of(c, UND)) is not None and d.isoformat() == day]
+        if hit:
+            out[day] = hit[0]
+    return sorted(out.items())
+
+
 def _period(entry: str) -> str:
     return "forward" if entry >= FORWARD_FROM else "backfill"
 
@@ -135,12 +159,12 @@ def simulate(expiry: str, entry: str, code: str, close: pd.Series) -> list[dict]
     spot0 = float(g0["spot"].loc[m0])
     # the hold: every later session up to 15:25 on expiry day, pair asks minute by minute (missing days skipped)
     later = [d for d in close.index if entry < d <= expiry]
-    hold = []
+    hold, missing = [], []
     for d in later:
         try:
             hold.append(es._grid(es.frame(UND, d), code))
         except es.StrangleInputError:
-            pass
+            missing.append(d)
     dist = math.sqrt(N_SESSIONS) * sig
     for variant, k in VARIANTS.items():
         legs = {}
@@ -179,7 +203,8 @@ def simulate(expiry: str, entry: str, code: str, close: pd.Series) -> list[dict]
         net = gross - charges
         notional = spot0 * qty
         rows.append({**base, "variant": variant, "k": k, "status": "closed",
-                     "reason": None if hold else "no quotes after entry (worst pair unknown)",
+                     "reason": (f"no quotes on {', '.join(missing)}: worst pair leaves it out" if missing and hold
+                                else "no quotes after entry (worst pair unknown)" if missing else None),
                      "spot0": spot0, "sigma": sig, "call_strike": legs["C"]["strike"], "put_strike": legs["P"]["strike"],
                      "call_in": legs["C"]["bid"], "put_in": legs["P"]["bid"], "credit": credit,
                      "entry_minute": m0.isoformat(), "close_exit": close_exit, "call_out": out["C"], "put_out": out["P"],
@@ -200,7 +225,7 @@ def run_backfill(conn: sqlite3.Connection, *, end_date: str, now: datetime, limi
     close = es.closes(conn, UND)
     todo, waiting = [], []
     start = (date.fromisoformat(BIDASK_FROM) + timedelta(days=1)).isoformat()
-    for expiry, _prev, code in es.events(UND, start, end_date):
+    for expiry, code in events(start, end_date, close):
         if expiry in done_keys:
             continue
         if expiry == now.date().isoformat() and now.time() < time(15, 35):
