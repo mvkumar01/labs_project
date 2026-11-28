@@ -294,3 +294,14 @@ def test_n2_missing_expiry_day_file_still_settles(market, monkeypatch):
     monkeypatch.setattr(es, "load_options_frame", no_expiry_day)
     r = n2.simulate(EXPIRY, N2_ENTRY, CODE, _close_series())[0]
     assert r["status"] == "closed" and EXPIRY in r["reason"] and r["worst_pair"] is not None
+
+
+def test_n2_a_holiday_expiry_moves_to_the_session_before(monkeypatch):
+    days = ["2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-25", "2026-11-26"]
+    c = pd.Series(range(len(days)), index=days, dtype=float)                         # Tue 24 Nov: holiday
+    monkeypatch.setattr(es, "events", lambda und, start, end: [])
+    monkeypatch.setattr(es, "sessions", lambda und, start, end: days)
+    monkeypatch.setattr(es, "load_options_frame",
+                        lambda und, day, *, live_root, archive_root, columns=None: pd.DataFrame({"expiry": ["26NOV", "26D01"]}))
+    assert n2.events("2026-11-01", "2026-11-27", c) == [("2026-11-23", "26NOV")]
+    assert n2.entry_day(c, "2026-11-23") == "2026-11-19"

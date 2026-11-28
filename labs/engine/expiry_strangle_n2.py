@@ -100,25 +100,41 @@ def entry_day(close: pd.Series, expiry: str) -> str | None:
     return before[-N_SESSIONS] if len(before) >= N_SESSIONS else None
 
 
+def _codes(day: str) -> list[str]:
+    try:
+        f = es.load_options_frame(UND, day, live_root=es.SHARED_LIVE_DIR, archive_root=es.SHARED_ARCHIVE_DIR,
+                                  columns=["expiry"])
+    except Exception:                                                 # noqa: BLE001
+        return []
+    return sorted({str(c).strip().upper() for c in f["expiry"].dropna().unique()})
+
+
 def events(start: str, end: str, close: pd.Series) -> list[tuple[str, str]]:
-    """(expiry day, contract code). The 2-sigma book's scan finds an expiry from its own day's file; a trading day
-    with no file at all (the archive missed it) is checked against its entry day's file instead - settlement
-    only needs the official close."""
+    """(expiry day, contract code). The 2-sigma book's scan finds an expiry from its own day's file. Added here: a
+    contract whose coded expiry falls on a holiday (expires the session before), and a trading day with no file at
+    all (the archive missed it), found from its entry day's file - settlement only needs the official close."""
     out = {e: code for e, _prev, code in es.events(UND, start, end)}
     have = set(es.sessions(UND, start, end))
-    for day in close.index:
+    cal = list(close.index)
+    # a contract whose expiry date is a holiday expires the session before (e.g. 26NOV: Tue 24 Nov 2026 was a
+    # holiday, it expired Mon 23 Nov); only days followed by a skipped weekday are checked
+    for i, day in enumerate(cal[:-1]):
+        if not (start <= day <= end) or day in out or day not in have:
+            continue
+        gap = [date.fromisoformat(day) + timedelta(days=j) for j in range(1, (date.fromisoformat(cal[i + 1]) - date.fromisoformat(day)).days)]
+        holidays = {d.isoformat() for d in gap if d.weekday() < 5}
+        if not holidays:
+            continue
+        hit = [c for c in _codes(day) if (d := es.expiry_date_of(c, UND)) is not None and d.isoformat() in holidays]
+        if hit:
+            out[day] = hit[0]
+    for day in cal:
         if not (start <= day <= end) or day in have or day in out or date.fromisoformat(day).weekday() >= 5:
             continue
         entry = entry_day(close, day)
         if entry is None or entry not in have:
             continue
-        try:
-            f = es.load_options_frame(UND, entry, live_root=es.SHARED_LIVE_DIR, archive_root=es.SHARED_ARCHIVE_DIR,
-                                      columns=["expiry"])
-        except Exception:                                             # noqa: BLE001
-            continue
-        codes = sorted({str(c).strip().upper() for c in f["expiry"].dropna().unique()})
-        hit = [c for c in codes if (d := es.expiry_date_of(c, UND)) is not None and d.isoformat() == day]
+        hit = [c for c in _codes(entry) if (d := es.expiry_date_of(c, UND)) is not None and d.isoformat() == day]
         if hit:
             out[day] = hit[0]
     return sorted(out.items())
