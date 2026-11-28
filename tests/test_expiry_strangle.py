@@ -250,13 +250,32 @@ def test_n2_seed_backfill_tab_and_template(market, tmp_path, monkeypatch):
     again = es.run_backfill(end_date="2026-06-05", kite=False, connection=conn)    # idempotent
     assert again["n2"]["seeded"] == 0 and again["n2"]["done"] == []
     primary, _, st = es.tab_data(conn)
-    b = st["n2"]["books"]["n2_k3"]
+    assert "n2" not in st                                                             # its own tab now
+    n2st = n2.tab_stats(conn)
+    b = n2st["books"]["n2_k3"]
     assert b["backtest"]["events"] == (seed[seed.variant == "n2_k3"].status == "closed").sum() and b["backfill"]["events"] == 1
-    assert b["forward"]["events"] == 0 and st["n2"]["events"][0]["n2_k3"]["source"].startswith("labs bid/ask")
+    assert b["forward"]["events"] == 0 and n2st["events"][0]["n2_k3"]["source"].startswith("labs bid/ask") and n2st["lot"] == 65
+    assert n2.tab_stats(conn, "AND trade_date >= ?", ("2026-06-01",))["books"]["n2_k3"]["all"]["events"] == 1   # only the replayed one
     import jinja2
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
-    html = env.get_template("_expiry_strangle.html").render(expiry_strangle_rows=primary, expiry_strangle_stats=st)
+    html = env.get_template("_expiry_strangle_n2.html").render(expiry_strangle_n2_stats=n2st)
     assert "2-session NIFTY strangle" in html and "backtest" in html and "backfill" in html and "none yet" in html
+    assert "Refresh backfill" in html
+    assert "?tab=expiry_strangle_n2" in env.get_template("_expiry_strangle.html").render(
+        expiry_strangle_rows=primary, expiry_strangle_stats=st)
+    from labs.services import book_overview_more as more
+    card = more._strangle_n2(conn, "n2_k35", "2026-06-02")
+    assert card["key"] == "expiry_strangle_n2_k35" and card["tab"] == "expiry_strangle_n2" and card["label"] == "NIFTY 2-day strangle 3.5σ"
+    assert card["trades"] == b["backtest"]["events"] + 1 and "backtest" in card["note"] and "forward 0 events" in card["note"]
+    from labs.services.overview_navigation import asset_for
+    assert asset_for(card) == "nifty"
+    from labs.services.strategy_report import build_reports
+    reps = build_reports(conn, "expiry_strangle_n2", title="NIFTY 2-day strangle")
+    assert len(reps) == 2
+    with pytest.raises(sqlite3.OperationalError):
+        more._strangle_n2(sqlite3.connect(":memory:"), "n2_k3", "2026-06-02")
+    html = env.get_template("_expiry_strangle_n2.html").render(expiry_strangle_n2_stats={"error": "boom"})
+    assert "unavailable (boom)" in html
     assert "&amp;sigma;" not in html and "&amp;#8377;" not in html
     conn.close()
 

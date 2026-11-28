@@ -85,53 +85,6 @@
       <button type="button" id="expiry-strangle-backfill" class="btn-secondary">Refresh backfill</button>
       <span id="expiry-strangle-backfill-status" class="muted"></span>
     {% endif %}
-    {% set n2 = st.n2 if st else none %}
-    {% if n2 %}
-    <h1 style="margin-top:36px" id="expiry-strangle-n2">2-session NIFTY strangle &middot; 3&sigma; and 3.5&sigma; (paper)</h1>
-    <p class="sub">Every NIFTY weekly expiry. At 15:25 on the <strong>second</strong> session before the expiry day (Friday for a
-      Tuesday expiry), sell 1 lot of the call nearest spot &times; (1 + k&sigma;&radic;2) and 1 lot of the put nearest spot
-      &times; (1 &minus; k&sigma;&radic;2), k = 3 (n2_k3) or 3.5 (n2_k35), at the bid; &sigma; as above. No stop and no tail
-      rule: both legs are held and settle at intrinsic on the expiry day's official close (charges include STT on an
-      in-the-money leg). Worst pair = the highest pair ask seen while holding, up to 15:25 on expiry day.</p>
-    {% if n2.error %}<p class="empty">2-session books unavailable ({{ n2.error }}).</p>{% else %}
-    <div class="formula">
-      From the alphaIMB distance &times; days study (2026-11-28): on NSE daily files 2019&ndash;Sep 2026, 2 sessions at 3&sigma;
-      made +3.19 bps of notional an event (99% up, worst &minus;127 bps on 12 March 2020) and at 3.5&sigma; +2.32 bps (99% up,
-      worst &minus;37 bps). Every period of that data has been looked at, so only the forward period tests it.
-      <strong>Where each row comes from:</strong>
-      <strong>backtest</strong> = expiries from January 2025 with entry before {{ n2.bidask_from }}: {{ n2.sources.backtest }}, no intraday path;
-      <strong>backfill</strong> = entries {{ n2.bidask_from }} to {{ n2.forward_from }}: {{ n2.sources.backfill }};
-      <strong>forward</strong> = entries from {{ n2.forward_from }}: {{ n2.sources.forward }}.
-    </div>
-    <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Up</th><th>Net &#8377;</th><th>bps an event</th><th>t</th><th>Worst event</th><th>Worst pair &times; credit</th><th>Skipped</th></tr></thead><tbody>
-    {% for v, b in n2.books.items() %}{% for per in ['backtest', 'backfill', 'forward', 'all'] %}{% set s = b[per] %}
-      <tr><td>{{ v }} ({{ b.k }}&sigma;)</td><td>{{ per }}</td><td>{{ s.events }}</td>
-      {% if s.events %}<td>{{ s.up }}</td>
-      <td class="{{ 'green' if s.net_rs > 0 else ('red' if s.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(s.net_rs) }}</td>
-      <td>{{ "%+.2f"|format(s.mean_bps) }}</td><td>{{ "%.1f"|format(s.t) if s.t is not none else '—' }}</td>
-      <td>{{ s.worst_event }}: &#8377;{{ "{:,.0f}".format(s.worst_rs) }} ({{ "%+.1f"|format(s.worst_bps) }} bps)</td>
-      <td>{{ "%.2f"|format(s.worst_multiple) if s.worst_multiple is not none else '—' }}</td>
-      {% else %}<td colspan="6" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
-    {% endfor %}{% endfor %}
-    </tbody></table></div>
-    <h2 style="margin-top:24px">2-session events</h2>
-    <div class="x-table"><table class="perf"><thead><tr><th>Entry</th><th>Expiry</th><th>Source</th><th>Spot</th><th>&sigma;</th><th>Expiry close</th>
-      {% for v in n2.variants %}<th>{{ v }}: call / put</th><th>Credit</th><th>Settled</th><th>Worst pair</th><th>Net &#8377;</th><th>bps</th>{% endfor %}</tr></thead><tbody>
-    {% for e in n2.events %}{% set ref = e[n2.variants|list|first] or e[n2.variants|list|last] %}<tr>
-      <td>{{ e.entry_date }}</td><td>{{ e.expiry }}</td>
-      <td>{% if e.period == 'backtest' %}<span class="amber">backtest</span>{% elif e.period == 'backfill' %}<span class="muted">backfill</span>{% else %}<strong>forward</strong>{% endif %}</td>
-      <td>{{ "{:,.1f}".format(ref.spot0) if ref.spot0 else '—' }}</td><td>{{ "%.2f"|format(100 * ref.sigma) if ref.sigma else '—' }}%</td>
-      <td>{{ "{:,.1f}".format(ref.close_exit) if ref.close_exit else '—' }}</td>
-      {% for v in n2.variants %}{% set r = e[v] %}
-        {% if r and r.status == 'closed' %}
-        <td>{{ "%.0f"|format(r.call_strike) }} / {{ "%.0f"|format(r.put_strike) }}</td><td>{{ "%.2f"|format(r.credit) }}</td><td>{{ "%.2f"|format(r.buyback) }}</td>
-        <td>{{ "%.2f"|format(r.worst_pair) if r.worst_pair is not none else '—' }}{% if r.worst_multiple is not none %} ({{ "%.1f"|format(r.worst_multiple) }}&times;){% endif %}</td>
-        <td class="{{ 'green' if r.net_rs > 0 else ('red' if r.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(r.net_rs) }}</td><td>{{ "%+.2f"|format(r.net_bps) }}</td>
-        {% else %}<td colspan="6" class="amber">{{ 'skipped: ' ~ r.reason if r else '—' }}</td>{% endif %}
-      {% endfor %}
-    </tr>{% endfor %}
-    </tbody></table></div>
-    <p class="note">Backtest rows are priced on daily closes minus 0.25 a leg (the research prices), not on a bid; one current
-      lot ({{ st.lots.NIFTY if st.lots else 65 }}) throughout. Paper-only strategy <code>expiry_strangle_n2_v1</code>; it never calls a broker order API.</p>
-    {% endif %}{% endif %}
+    <p class="note">The 2-session NIFTY strangles at 3&sigma; and 3.5&sigma; have their own tab:
+      <a href="?tab=expiry_strangle_n2">NIFTY 2-day strangle</a>.</p>
     </section>

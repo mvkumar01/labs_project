@@ -511,9 +511,4 @@ def tab_data(conn: sqlite3.Connection, date_clause: str = "", date_params=()) ->
              "skipped": [r for r in primary if r["status"] != "closed"],
              "lots": {u: lot_size(u) for u in UNDS}, "built_at": _state(conn, "built_at"),
              "closes_error": _state(conn, "closes_error")}
-    try:
-        from labs.engine import expiry_strangle_n2
-        stats["n2"] = expiry_strangle_n2.tab_stats(conn)
-    except Exception as exc:                                          # noqa: BLE001
-        stats["n2"] = {"error": f"{type(exc).__name__}: {exc}"}
     return primary, rows, stats

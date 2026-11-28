@@ -61,6 +61,10 @@ MORE_BOOKS = {
     "nifty_tuesday_put": {"label": "NIFTY Tuesday put", "instrument": "NIFTY options, Tuesdays", "size": "1 lot"},
     "expiry_strangle": {"label": "Far-OTM expiry strangle", "instrument": "NIFTY + SENSEX options, expiries",
                         "size": "1 lot a leg"},
+    "expiry_strangle_n2_k3": {"label": "NIFTY 2-day strangle 3σ", "instrument": "NIFTY options, expiries",
+                              "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
+    "expiry_strangle_n2_k35": {"label": "NIFTY 2-day strangle 3.5σ", "instrument": "NIFTY options, expiries",
+                               "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
     "crudem_combo": {"label": "CRUDEOILM Combo (6 rules)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
     "gold_cci": {"label": "GOLD CCI short", "instrument": "GOLD futures", "size": "1 lot"},
     "gold_cci_v2": {"label": "Gold CCI V2 · 3%", "instrument": "GOLD futures", "size": "1 lot · 3% daily net target"},
@@ -177,6 +181,26 @@ def _expiry_strangle(conn, today: str) -> dict:
     margin = max((_f(r["margin_rs"]) for r in book), default=0.0)
     return _card("expiry_strangle", MORE_BOOKS["expiry_strangle"], [{"trade_date": d, "net": n} for d, n in sorted(by_day.items())],
                  today, capital=margin, position="Flat between expiries", trades=len(book), note=note)
+
+
+def _strangle_n2(conn, variant: str, today: str) -> dict:
+    key = f"expiry_strangle_{variant}"
+    rows = _rows(conn, "SELECT expiry, status, period, net_rs, net_bps, margin_rs FROM expiry_strangle_n2_events "
+                       "WHERE variant=?", (variant,))
+    if not rows:
+        raise sqlite3.OperationalError(f"{key} not built yet")
+    closed = sorted((r for r in rows if r["status"] == "closed"), key=lambda r: r["expiry"])
+    parts = []
+    for per in ("backtest", "backfill", "forward"):
+        sel = [r for r in closed if r["period"] == per]
+        parts.append(f"{per} {len(sel)} events, Rs {sum(_f(r['net_rs']) for r in sel):,.0f}")
+    worst = min(closed, key=lambda r: _f(r["net_bps"])) if closed else None
+    note = ("; ".join(parts) + ". Backtest = NSE daily closes (Jan 2025 to May 2026), backfill = bid/ask replay, "
+            "forward = entries from 30 Nov 2026."
+            + (f" Worst {worst['expiry']} Rs {_f(worst['net_rs']):,.0f} ({_f(worst['net_bps']):+.1f} bps)." if worst else ""))
+    return _card(key, MORE_BOOKS[key], [{"trade_date": r["expiry"], "net": _f(r["net_rs"])} for r in closed], today,
+                 capital=max((_f(r["margin_rs"]) for r in closed), default=0.0),
+                 position="Flat between expiries", trades=len(closed), note=note)
 
 
 def _tuesday_put(conn, today: str) -> dict:
@@ -377,6 +401,8 @@ def more_cards(conn: sqlite3.Connection, today: str) -> list[dict]:
         "nifty_expiry_sale_B50": lambda: _expiry_sale(conn, "B50", today),
         "nifty_tuesday_put": lambda: _tuesday_put(conn, today),
         "expiry_strangle": lambda: _expiry_strangle(conn, today),
+        "expiry_strangle_n2_k3": lambda: _strangle_n2(conn, "n2_k3", today),
+        "expiry_strangle_n2_k35": lambda: _strangle_n2(conn, "n2_k35", today),
         "crudem_combo": lambda: _mcx(conn, "crudem_combo", today),
         "gold_cci": lambda: _mcx(conn, "gold_cci", today),
         "gold_cci_v2": lambda: _gold_v2(conn, today),

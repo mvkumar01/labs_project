@@ -282,9 +282,12 @@ def _summary(rows: list[dict]) -> dict:
     return out
 
 
-def tab_stats(conn: sqlite3.Connection) -> dict:
+def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=()) -> dict:
+    """Books, events (newest first) and labels for the /labs/live?tab=expiry_strangle_n2 tab."""
     ensure_tables(conn)
-    cur = conn.execute("SELECT * FROM expiry_strangle_n2_events ORDER BY expiry DESC, variant")
+    clause = date_clause.replace("trade_date", "expiry")
+    cur = conn.execute(f"SELECT * FROM expiry_strangle_n2_events WHERE 1=1 {clause} ORDER BY expiry DESC, variant",
+                       tuple(date_params))
     cols = [c[0] for c in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     books = {}
@@ -298,4 +301,4 @@ def tab_stats(conn: sqlite3.Connection) -> dict:
     events = [{"expiry": e, "entry_date": next(iter(v.values()))["entry_date"], "period": next(iter(v.values()))["period"],
                **{var: v.get(var) for var in VARIANTS}} for e, v in sorted(by_event.items(), reverse=True)]
     return {"books": books, "events": events, "forward_from": FORWARD_FROM, "bidask_from": BIDASK_FROM,
-            "sources": SOURCES, "variants": VARIANTS}
+            "sources": SOURCES, "variants": VARIANTS, "lot": es.lot_size(UND)}

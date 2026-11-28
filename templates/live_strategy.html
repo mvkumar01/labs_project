@@ -204,6 +204,8 @@
 
     {% elif active_live_tab == 'expiry_strangle' %}
     {% include '_expiry_strangle.html' %}
+    {% elif active_live_tab == 'expiry_strangle_n2' %}
+    {% include '_expiry_strangle_n2.html' %}
     {% elif active_live_tab == 'nifty_expiry_sale' %}
     {% include '_nifty_expiry_sale.html' %}
 
@@ -1248,7 +1250,7 @@
   })();
 </script>
 {% endif %}
-{% if active_live_tab == 'expiry_strangle' %}
+{% if active_live_tab in ('expiry_strangle', 'expiry_strangle_n2') %}
 <script>
   (function () {
     const button = document.getElementById('expiry-strangle-backfill');

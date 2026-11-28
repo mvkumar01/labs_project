@@ -47,6 +47,8 @@ SOURCES = {
     'nifty_tuesday_put': Source('nifty_tuesday_put_trades', qty=65),
     'expiry_strangle': Source('expiry_strangle_events', short=True,
                               where="variant='k2' AND fill='bidask'", date_column='expiry'),
+    'expiry_strangle_n2': Source('expiry_strangle_n2_events', short=True, group='variant',
+                                 where="status='closed'", date_column='expiry'),
     'infy_tcs_pair': Source('infy_tcs_pair_trades', 'INFY / TCS', date_column='entry_date'),
     'baskets': Source('basket_trades', group='basket'),
     'risk_core': Source('risk_core_days', 'Portfolio', daily_only=True),
@@ -184,7 +186,7 @@ def normalize(row, spec, key):
     if not contract and row.get('strike') is not None:
         contract = ' '.join(str(x) for x in (spec.underlying, row.get('expiry_code') or '', row['strike'],
                                             pick(row, 'option_type', 'side') or '') if x != '')
-    if key in ('nifty_expiry_sale', 'expiry_strangle'):
+    if key in ('nifty_expiry_sale', 'expiry_strangle', 'expiry_strangle_n2'):
         contract = f"{row.get('und') or spec.underlying} {row.get('expiry_code') or row.get('expiry') or ''} CE + PE"
     if key == 'infy_tcs_pair':
         contract = f"Long {row.get('long_leg', '?')} / short {row.get('short_leg', '?')}"
@@ -237,7 +239,7 @@ def normalize(row, spec, key):
                 peak=number(row.get('peak_pnl_rs')), post_peak=number(row.get('post_exit_peak_rs')),
                 post_trough=number(row.get('post_exit_trough_rs')), underlying=spec.underlying,
                 currency=spec.currency, group=(str(row.get('side') or '')+' / ' if key=='baskets' else '')+str(row.get(spec.group) or '') if spec.group else '',
-                multi_leg=key in ('nifty_expiry_sale','expiry_strangle','baskets','infy_tcs_pair'),
+                multi_leg=key in ('nifty_expiry_sale','expiry_strangle','expiry_strangle_n2','baskets','infy_tcs_pair'),
                 qty_text=None, source_key=key, strike=row.get('strike'), expiry_code=row.get('expiry_code'),
                 option_type=str(row.get('option_type') or ('PE' if direction in ('PE','PUT') else 'CE')).upper())
     result.update(signal=pick(row,'signal','entry_rule'), delta=number(row.get('delta')),
