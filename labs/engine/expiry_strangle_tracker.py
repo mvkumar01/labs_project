@@ -403,9 +403,18 @@ def run_backfill(*, end_date: str | None = None, limit: int = 6, rebuild: bool =
             except Exception as exc:                                  # noqa: BLE001
                 errors[f"{und} {expiry}"] = f"{type(exc).__name__}: {exc}"
                 break
+        # the 2-session NIFTY books (expiry_strangle_n2) share the daily closes and the loop
+        try:
+            from labs.engine import expiry_strangle_n2
+            n2 = expiry_strangle_n2.run_backfill(conn, end_date=end_date, now=now, limit=limit)
+        except Exception as exc:                                      # noqa: BLE001 - never blocks the 2-sigma book
+            n2 = {"done": [], "errors": {"n2": f"{type(exc).__name__}: {exc}"}, "remaining": 0}
+        done += [f"NIFTY n2 {e}" for e in n2.get("done", [])]
+        errors.update({f"NIFTY n2 {e}": v for e, v in n2.get("errors", {}).items()})
         _state(conn, "built_at", now.isoformat(timespec="seconds"))
         conn.commit()
-        return {"done": done, "errors": errors, "remaining": 0 if errors else max(0, len(todo) - len(done))}
+        remaining = 0 if errors else max(0, len(todo) - len([d for d in done if " n2 " not in d])) + n2.get("remaining", 0)
+        return {"done": done, "errors": errors, "remaining": remaining, "n2": n2}
     finally:
         if own:
             conn.close()
@@ -483,4 +492,9 @@ def tab_data(conn: sqlite3.Connection, date_clause: str = "", date_params=()) ->
              "skipped": [r for r in primary if r["status"] != "closed"],
              "lots": {u: lot_size(u) for u in UNDS}, "built_at": _state(conn, "built_at"),
              "closes_error": _state(conn, "closes_error")}
+    try:
+        from labs.engine import expiry_strangle_n2
+        stats["n2"] = expiry_strangle_n2.tab_stats(conn)
+    except Exception as exc:                                          # noqa: BLE001
+        stats["n2"] = {"error": f"{type(exc).__name__}: {exc}"}
     return primary, rows, stats

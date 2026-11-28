@@ -187,3 +187,75 @@ def test_backfill_waits_for_the_daily_closes_instead_of_skipping(market, tmp_pat
     assert out["done"] == ["NIFTY 2026-06-02"] and out["remaining"] == 0
     assert conn.execute("SELECT COUNT(*) FROM expiry_strangle_events WHERE status='closed'").fetchone()[0] == 6
     conn.close()
+
+
+# ------------------------------------------------- 2-session books (n2_k3, n2_k35) ---
+from labs.engine import expiry_strangle_n2 as n2   # noqa: E402
+
+N2_ENTRY = "2026-05-29"                            # the second session before EXPIRY on _close_series()
+
+
+def test_n2_entry_is_the_second_session_before_expiry():
+    assert n2.entry_day(_close_series(), EXPIRY) == N2_ENTRY
+
+
+def test_n2_strikes_hold_and_settle_at_intrinsic(market):
+    sigma = es.sigma_before(_close_series(), N2_ENTRY)                 # ends at the close before the n2 entry
+    rows = n2.simulate(EXPIRY, N2_ENTRY, CODE, _close_series())
+    assert {r["variant"] for r in rows} == set(n2.VARIANTS) and all(r["status"] == "closed" for r in rows)
+    qty = es.lot_size("NIFTY")
+    for r in rows:
+        d = r["k"] * sigma * np.sqrt(2)
+        assert r["call_strike"] == round(24000 * (1 + d) / 50) * 50 and r["put_strike"] == round(24000 * (1 - d) / 50) * 50
+        assert r["buyback"] == 0.0 and r["close_exit"] == 24010.0          # both far out of the money: expire
+        assert r["net_rs"] == pytest.approx(r["credit"] * qty - r["charges_rs"])
+        assert r["period"] == "backfill" and r["worst_pair"] is not None and r["sigma"] == pytest.approx(sigma)
+    k3, k35 = (next(r for r in rows if r["variant"] == v) for v in ("n2_k3", "n2_k35"))
+    assert k35["call_strike"] > k3["call_strike"] and k35["put_strike"] < k3["put_strike"]
+
+
+def test_n2_an_in_the_money_leg_pays_intrinsic_and_stt(market):
+    c = _close_series()
+    c[EXPIRY] = 25200.0
+    r = next(x for x in n2.simulate(EXPIRY, N2_ENTRY, CODE, c) if x["variant"] == "n2_k3")
+    qty = es.lot_size("NIFTY")
+    assert r["call_out"] == pytest.approx(25200.0 - r["call_strike"]) and r["put_out"] == 0.0
+    base = es._charges("NIFTY", r["call_in"], r["call_out"], qty) + es._charges("NIFTY", r["put_in"], 0.0, qty)
+    assert r["charges_rs"] == pytest.approx(base + 0.00125 * r["call_out"] * qty) and r["net_rs"] < 0
+
+
+def test_n2_forward_period_and_skip_far_from_target(market, monkeypatch):
+    monkeypatch.setattr(n2, "FORWARD_FROM", "2026-05-01")
+    assert all(r["period"] == "forward" for r in n2.simulate(EXPIRY, N2_ENTRY, CODE, _close_series()))
+    monkeypatch.setattr(n2, "VARIANTS", {"n2_k9": 9.0})                 # target beyond every quoted strike
+    r = n2.simulate(EXPIRY, N2_ENTRY, CODE, _close_series())[0]
+    assert r["status"] == "skipped" and "0.5%" in r["reason"]
+
+
+def test_n2_seed_backfill_tab_and_template(market, tmp_path, monkeypatch):
+    seed = pd.read_csv(n2.SEED, dtype={"expiry": str, "entry_date": str})
+    assert set(seed.period) == {"backtest"} and seed.expiry.min() >= "2025-01-01" and (seed.entry_date < n2.BIDASK_FROM).all()
+    assert set(seed.variant) == set(n2.VARIANTS)
+    seed = seed[seed.expiry != EXPIRY]                                   # the test replays EXPIRY on bid/ask
+    seed.to_csv(tmp_path / "seed.csv", index=False)
+    monkeypatch.setattr(n2, "SEED", tmp_path / "seed.csv")
+    conn = sqlite3.connect(tmp_path / "labs.db")
+    es._ensure_tables(conn)
+    c = _close_series()
+    conn.executemany("INSERT INTO expiry_strangle_closes VALUES (?,?,?,?,?)", [("NIFTY", d, v, "test", None) for d, v in c.items()])
+    monkeypatch.setattr(es, "events", lambda und, start, end: [(EXPIRY, ENTRY, CODE)] if und == "NIFTY" else [])
+    monkeypatch.setattr(n2, "BIDASK_FROM", "2026-05-01")
+    out = es.run_backfill(end_date="2026-06-05", kite=False, connection=conn)
+    assert "NIFTY n2 2026-06-02" in out["done"] and out["n2"]["seeded"] == len(seed) and out["remaining"] == 0
+    again = es.run_backfill(end_date="2026-06-05", kite=False, connection=conn)    # idempotent
+    assert again["n2"]["seeded"] == 0 and again["n2"]["done"] == []
+    primary, _, st = es.tab_data(conn)
+    b = st["n2"]["books"]["n2_k3"]
+    assert b["backtest"]["events"] == (seed[seed.variant == "n2_k3"].status == "closed").sum() and b["backfill"]["events"] == 1
+    assert b["forward"]["events"] == 0 and st["n2"]["events"][0]["n2_k3"]["source"].startswith("labs bid/ask")
+    import jinja2
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
+    html = env.get_template("_expiry_strangle.html").render(expiry_strangle_rows=primary, expiry_strangle_stats=st)
+    assert "2-session NIFTY strangle" in html and "backtest" in html and "backfill" in html and "none yet" in html
+    assert "&amp;sigma;" not in html and "&amp;#8377;" not in html
+    conn.close()
