@@ -259,3 +259,17 @@ def test_n2_seed_backfill_tab_and_template(market, tmp_path, monkeypatch):
     assert "2-session NIFTY strangle" in html and "backtest" in html and "backfill" in html and "none yet" in html
     assert "&amp;sigma;" not in html and "&amp;#8377;" not in html
     conn.close()
+
+
+def test_expiring_codes_reads_the_expiry_column_and_caches_past_days(monkeypatch):
+    calls = []
+
+    def load(und, day, *, live_root, archive_root, columns=None):
+        calls.append(columns)
+        return pd.DataFrame({"expiry": ["26602", "26609", "26JUN", "26602"]})
+    monkeypatch.setattr(es, "load_options_frame", load)
+    es._EXPIRING.clear()
+    assert es.expiring_codes("NIFTY", "2026-06-02") == ["26602"] and calls == [["expiry"]]
+    assert es.expiring_codes("NIFTY", "2026-06-02") == ["26602"] and len(calls) == 1       # cached
+    assert es.expiring_codes("NIFTY", "2026-06-30") == ["26JUN"]                           # monthly: last Tuesday
+    es._EXPIRING.clear()

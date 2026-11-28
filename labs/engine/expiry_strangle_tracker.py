@@ -154,15 +154,34 @@ def frame(und: str, day: str) -> pd.DataFrame:
     return f.dropna(subset=["minute", "strike"])
 
 
+_EXPIRING: dict[tuple[str, str], list[str]] = {}     # (und, past day) -> codes expiring that day
+
+
+def expiring_codes(und: str, day: str) -> list[str]:
+    """Contract codes in `day`'s file that expire on `day` (only the expiry column is read; past days cached)."""
+    key = (und, day)
+    if key in _EXPIRING:
+        return _EXPIRING[key]
+    try:
+        f = load_options_frame(und, day, live_root=SHARED_LIVE_DIR, archive_root=SHARED_ARCHIVE_DIR, columns=["expiry"])
+    except TypeError:                                     # a loader without column selection
+        f = load_options_frame(und, day, live_root=SHARED_LIVE_DIR, archive_root=SHARED_ARCHIVE_DIR)
+    except Exception as exc:
+        raise StrangleInputError(f"{und} quotes for {day}: {type(exc).__name__}: {exc}") from exc
+    codes = sorted(str(c).strip().upper() for c in pd.Series(f["expiry"]).dropna().unique())
+    out = [c for c in codes if (d := expiry_date_of(c, und)) is not None and d.isoformat() == day]
+    if day < datetime.now(IST).date().isoformat():
+        _EXPIRING[key] = out
+    return out
+
+
 def events(und: str, start: str, end: str) -> list[tuple[str, str, str]]:
     """(expiry day, entry day, contract code): every session that is the last for its nearest contract,
     with the session before it."""
     days = sessions(und, start, end)
     out = []
     for i, day in enumerate(days[1:], 1):
-        f = frame(und, day)
-        codes = {c: expiry_date_of(c, und) for c in f["expiry"].unique()}
-        today = [c for c, d in codes.items() if d is not None and d.isoformat() == day]
+        today = expiring_codes(und, day)
         if today:
             out.append((day, days[i - 1], today[0]))
     return out
