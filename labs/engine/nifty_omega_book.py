@@ -32,9 +32,12 @@ def is_backfill(day):
     return str(day) < omega.START
 
 
-def _trade(day, data, asof, signal, snap=True):
+def _trade(day, data, asof, signal, snap=True, cut=None, cut_reason='cut'):
     """One entry on `signal` (mark, side, ATM): both lots at the next minute's ask, lot 1 / lot 2 sold at the
     minute after the bid first reaches ask + 12.5 / + 20, or on an alpha, snap or end-of-day exit.
+    cut: a decision minute from which every lot still held is sold at the next minute's bid (reason `cut_reason`)
+    when no other exit took them all that minute; None (Omega 3 itself) = no cut. Used by paper books built on
+    Omega 3 (labs.engine.omega_loss_cut).
     Returns (trade row or None, (reason, decision minute) of the exit that closed the last lot, or None)."""
     mark, side, atm = signal
     entry = mark+omega.MINUTE
@@ -60,6 +63,8 @@ def _trade(day, data, asof, signal, snap=True):
         now_q = omega.contract_quote(data, decision, strike, side)
         hit, reason = omega.decide(data, mark, decision, side, float(now_q.bid) if now_q is not None else None,
                                    ask, remaining, decision == end, snap)
+        if cut is not None and decision >= cut and len(hit) < len(remaining):
+            hit, reason = list(remaining), 'premium' if hit else cut_reason
         if hit:
             fill = decision+omega.MINUTE
             if fill > asof:
