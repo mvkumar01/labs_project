@@ -83,29 +83,9 @@ def test_partial_target_then_cut_takes_the_held_lot():
 
 def test_versions_and_backfill_label():
     assert lc.book('2026-11-30').version == f'{lc.RULE}|{omega.ABI}'
-    for day in ('2026-11-13', '2026-10-01', '2026-11-23'):        # backfill: today's rules on every date
-        assert lc.book(day).version == f'{lc.RULE}|{omega.ABI}+backfill'
-
-
-def test_backfill_uses_todays_rules_and_stores_omega_base(monkeypatch):
-    class Keep(sqlite3.Connection):
-        def close(self):
-            pass
-    conn = sqlite3.connect(':memory:', factory=Keep)
-    data = put_day()
-    seen = []
-    real = ob.replay
-    monkeypatch.setattr(ob, 'replay', lambda *a, **k: seen.append((k.get('snap'), k.get('late'))) or real(*a, **k))
-    monkeypatch.setattr(lc.omega, 'snapshots', lambda day, asof: dict(data, expiry='26N24', range_lo=23650,
-                        range_hi=24350, prev_close=24000.0, prev_close_date='2026-11-17', prev_close_source='t',
-                        baseline_date='2026-11-17'))
-    monkeypatch.setattr(lc, 'get_conn', lambda: conn)
-    r = lc._record(DAY, END)
-    assert seen and all(x == (True, True) for x in seen)
-    base = conn.execute('SELECT omega_net, rules FROM omega_loss_cut_base WHERE trade_date=?', (DAY,)).fetchone()
-    assert base[1] == omega.ABI and abs(base[0] - r['omega_net']) < 0.01
-    rows, _, stats = lc.tab_data(conn)
-    assert rows[0]['omega_net'] == base[0] and stats['cuts'] == 1
+    assert lc.book('2026-11-13').version == f'{lc.RULE}|{omega.PRE_SNAP_ABI}+backfill'
+    assert lc.book('2026-10-01').version.endswith(ob.BACKFILL_VERSION + '+backfill')
+    assert lc.book('2026-11-23').version == f'{lc.RULE}|{omega.SNAP_ABI}+backfill'
 
 
 def _save(conn, key, trades):
