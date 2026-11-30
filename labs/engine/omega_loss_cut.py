@@ -19,12 +19,15 @@ exit on the day's first trade:
 
 Evidence (in-sample; the rule was picked on these data): research engine, 326 Omega 3 first trades 2025-01..2026-11,
 cuts 15 (12 of them losers), +Rs 24.9k, positive in both 2025 and 2026, placebo p 0.002. Replayed on the recorded
-quotes Jun - 27 Nov 2026 with the Omega 3 rules of each date (this module, 2026-11-29): fires twice, 19 Aug -1,837 and
+quotes Jun - 27 Nov 2026 (this module, 2026-11-29/30; same with each date's rules or today's): fires twice, 19 Aug -1,837 and
 26 Nov +2,518 (Omega 3 -6,611 -> -4,092), net +Rs 682. (13 Nov's -3,009 PUT ran under the pre-16-Nov rules; under the
 Omega 3 rules that Friday 12:20 signal is not taken, so it is not a cut day here.)
 
-Forward paper starts START. Sessions before it are a BACKFILL replayed with the rules Omega 3 had on each date (so the
-backfill differs from the Nifty Omega tab only by the cut) and are labelled backfill.
+Forward paper starts START. Sessions before it are a BACKFILL, labelled backfill, replayed with TODAY's Omega 3 rules
+(snap exit and late EMA entry on every date; Vipin 2026-11-30). The Nifty Omega tab keeps the rules of each date, so its
+backfill rows differ from this book's for that reason too (19 Nov: -6,158 there, -1,170 under today's rules). To keep
+the comparison honest each session also stores Omega 3's own net under the same rules (table omega_loss_cut_base), and the tab's
+'Omega 3 net' column reads that.
 """
 from __future__ import annotations
 
@@ -44,17 +47,8 @@ RULE = f'losscut-hold{HOLD_MIN}-against{AGAINST_PTS:g}-alpha{ALPHA_PTS:g}'
 BACKFILL_START = ob.BACKFILL_START
 
 
-def _omega_abi(day):
-    """The Omega 3 rule set the Nifty Omega book uses on `day` (its own strategy_version)."""
-    if day < omega.START:
-        return ob.BACKFILL_VERSION
-    if day < omega.SNAP_START:
-        return omega.PRE_SNAP_ABI
-    return omega.ABI if day >= omega.LATE_START else omega.SNAP_ABI
-
-
 def book(day):
-    version = f'{RULE}|{_omega_abi(day)}' + ('+backfill' if day < START else '')
+    version = f'{RULE}|{omega.ABI}' + ('+backfill' if day < START else '')
     return twins.Twin(KEY, LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False, version, {})
 
 
@@ -84,12 +78,11 @@ def cut_minute(data, signal, asof):
     return None
 
 
-def replay(day, data, asof, snap=None, late=None):
-    """(trades, cut mark or None). Omega 3's day (labs.engine.nifty_omega_book.replay, same defaults by date) with the
-    first trade re-run under the loss cut when the cut fires before that trade is flat."""
-    snap = day >= omega.SNAP_START if snap is None else snap
-    late = day >= omega.LATE_START if late is None else late
-    base = ob.replay(day, data, asof, snap=snap, late=late)
+def replay(day, data, asof, snap=True, late=True, base=None):
+    """(trades, cut mark or None). Omega 3's day (labs.engine.nifty_omega_book.replay; today's rules by default: snap
+    exit and late EMA entry on) with the first trade re-run under the loss cut when the cut fires before that trade
+    is flat. base: Omega 3's own trades for the day if already replayed."""
+    base = ob.replay(day, data, asof, snap=snap, late=late) if base is None else base
     if not base:
         return base, None
     signal = omega.first_signal(data, day, asof, late=late)
@@ -103,9 +96,16 @@ def replay(day, data, asof, snap=None, late=None):
     return [first] + base[1:], cut
 
 
+def _ensure_base(conn):
+    conn.execute(f'CREATE TABLE IF NOT EXISTS {KEY}_base (trade_date TEXT PRIMARY KEY, omega_net REAL, '
+                 'omega_trades INTEGER, rules TEXT NOT NULL, updated_at TEXT NOT NULL)')
+    conn.commit()
+
+
 def _record(day, asof):
     data = omega.snapshots(day, asof)
-    trades, cut = replay(day, data, asof)
+    base = ob.replay(day, data, asof, snap=True, late=True)
+    trades, cut = replay(day, data, asof, base=base)
     marks = sorted(data['alpha'])
     inp = dict(expiry=data['expiry'], range_lo=data['range_lo'], range_hi=data['range_hi'],
                marks=marks, alpha=[data['alpha'][mark] for mark in marks],
@@ -116,10 +116,15 @@ def _record(day, asof):
     try:
         twins._ensure_tables(conn, KEY)
         twins._save(conn, day, book(day), result)
+        _ensure_base(conn)
+        conn.execute(f'INSERT OR REPLACE INTO {KEY}_base VALUES (?,?,?,?,?)',
+                     (day, round(sum(t['net_rs'] or 0 for t in base if t['status'] == 'closed'), 2), len(base),
+                      omega.ABI, datetime.now(core.IST).isoformat(timespec='seconds')))
+        conn.commit()
     finally:
         conn.close()
     return dict(trades=len(trades), net_rs=sum(t['net_rs'] or 0 for t in trades),
-                cut=cut.strftime('%H:%M') if cut else None)
+                omega_net=sum(t['net_rs'] or 0 for t in base), cut=cut.strftime('%H:%M') if cut else None)
 
 
 def run_paper_day(trade_date=None, now=None):
@@ -155,12 +160,15 @@ def run_backfill(start=BACKFILL_START, end=None, sessions=None):
 
 
 def tab_data(conn, date_clause='', date_params=()):
-    """The tab's rows, with Omega 3's own net for the same day next to each (so the cut's effect reads directly)."""
+    """The tab's rows, with Omega 3's own net for the same day under the same rules next to each (so the cut's effect
+    reads directly). Falls back to the Nifty Omega book's row for a day with no stored base."""
     twins._ensure_tables(conn, KEY)
     twins._ensure_tables(conn, omega.KEY)
+    _ensure_base(conn)
     rows, trades, stats = core.tab_data(conn, date_clause, date_params, prefix=KEY, first_unseen=START,
                                         extra={'label': LABEL, 'key': KEY, 'backfill_before': START})
     omega_net = dict(conn.execute(f'SELECT trade_date, net_rs FROM {omega.KEY}_daily').fetchall())
+    omega_net.update(conn.execute(f'SELECT trade_date, omega_net FROM {KEY}_base').fetchall())
     cuts = {}
     for t in trades:
         if t.get('exit_reason') == REASON:
