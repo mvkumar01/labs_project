@@ -50,7 +50,7 @@ def _omega_abi(day):
         return ob.BACKFILL_VERSION
     if day < omega.SNAP_START:
         return omega.PRE_SNAP_ABI
-    return omega.ABI if day >= omega.LATE_START else omega.SNAP_ABI
+    return omega.PRE_RECAL_ABI if day >= omega.LATE_START else omega.SNAP_ABI
 
 
 def book(day):
@@ -104,7 +104,7 @@ def replay(day, data, asof, snap=None, late=None):
 
 
 def _record(day, asof):
-    data = omega.snapshots(day, asof)
+    data = omega.snapshots(day, asof, recal=False)   # Omega 3 on the official close, as built
     trades, cut = replay(day, data, asof)
     marks = sorted(data['alpha'])
     inp = dict(expiry=data['expiry'], range_lo=data['range_lo'], range_hi=data['range_hi'],

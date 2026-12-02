@@ -194,7 +194,7 @@ def test_snapshots_carry_one_minute_put_and_call_flow(monkeypatch):
     base = pd.DataFrame([dict(strike=k, type=typ, oi=900) for k in range(23650, 24400, 50) for typ in ('ce', 'pe')])
     monkeypatch.setattr(omega.nna, 'options_frame', lambda day: pd.DataFrame(rows))
     monkeypatch.setattr(omega.core, 'nearest_expiry', lambda expiries, day: '26NOV')
-    monkeypatch.setattr(omega, 'prior_inputs', lambda day, expiry: (24000.0, DAY, 'test', base, DAY))
+    monkeypatch.setattr(omega, 'prior_inputs', lambda day, expiry, recal=True: (24000.0, DAY, 'test', base, DAY))
     monkeypatch.setattr(omega.nna, 'spot_bars', lambda day: {})
     monkeypatch.setattr(omega, 'warmup', lambda day: pd.Series(dtype=float))
     data = omega.snapshots(DAY, t(DAY, '15:30'))

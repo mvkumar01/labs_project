@@ -82,7 +82,7 @@ def test_partial_target_then_cut_takes_the_held_lot():
 
 
 def test_versions_and_backfill_label():
-    assert lc.book('2026-11-30').version == f'{lc.RULE}|{omega.ABI}'
+    assert lc.book('2026-11-30').version == f'{lc.RULE}|{omega.PRE_RECAL_ABI}'
     assert lc.book('2026-11-13').version == f'{lc.RULE}|{omega.PRE_SNAP_ABI}+backfill'
     assert lc.book('2026-10-01').version.endswith(ob.BACKFILL_VERSION + '+backfill')
     assert lc.book('2026-11-23').version == f'{lc.RULE}|{omega.SNAP_ABI}+backfill'

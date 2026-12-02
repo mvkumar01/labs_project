@@ -94,7 +94,7 @@ SOURCES['oi_unwind_nifty'] = Source('oi_unwind_nifty_trades', 'NIFTY', 65)
 SOURCES['oi_unwind_sensex'] = Source('oi_unwind_sensex_trades', 'SENSEX', 20)
 PAGE_SIZES = (10, 20, 25, 50, 100, 150, 200)
 # Books whose sessions before a date are a backfill (replayed afterwards, not traded forward): key -> first forward date.
-BACKFILL_BEFORE = {'nifty_omega': '2026-11-12', 'nifty_omega_v2': '2026-11-30',
+BACKFILL_BEFORE = {'nifty_omega': '2026-12-03', 'nifty_omega_v2': '2026-12-03',
                    'omega_chop_half': '2026-11-25', 'omega_fade_streak': '2026-11-25',
                    'omega_loss_cut': '2026-11-30'}
 

@@ -223,6 +223,14 @@ def main() -> None:
                         f"[paper-loop:{name}] error: {type(exc).__name__}: {exc}",
                         flush=True,
                     )
+        # Nifty Omega / V2 history rebuild on the recalibrated range (a few sessions a cycle until done, once per ABI).
+        try:
+            from labs.engine.nifty_omega_book import rebuild_step as omega_rebuild_step
+            res = omega_rebuild_step(now)
+            if res is not None:
+                print(f"[paper-loop:omega_rebuild] {now.strftime('%H:%M')} {res}", flush=True)
+        except Exception as exc:
+            print(f"[paper-loop:omega_rebuild] error: {type(exc).__name__}: {exc}", flush=True)
         if now.weekday() < 5 and CLOSE < now.time() <= time(*tick_replay.POST_CLOSE_END):
             # Tick books (labs.engine.tick_replay): replay the day on its compacted ticks if the session runs
             # above did not, then drop the done-marker the depth downloader waits for.

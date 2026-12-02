@@ -8,12 +8,20 @@ SNAP EXIT: from omega.SNAP_START (23 Nov 2026) the book runs the snap exit and t
 (omega module notes); sessions before that keep the earlier rules and omega.PRE_SNAP_ABI.
 
 LATE EMA ENTRY: from omega.LATE_START the day's first entry may also come from an EMA-blocked cross confirmed later
-(omega module notes); sessions SNAP_START .. LATE_START keep omega.SNAP_ABI."""
+(omega module notes); sessions SNAP_START .. LATE_START keep omega.SNAP_ABI.
+
+RECALIBRATED RANGE (from omega.RECAL_START, 3 Dec 2026): both books centre the range on the deep-ITM recalibrated
+close and run every rule on every session (Nifty Omega: late EMA + snap; V2: + DIV-30). The whole history from
+BACKFILL_START is rebuilt that way by rebuild_step() (paper loop, a few sessions a cycle, once per ABI) and labelled
+backfill; the rows it replaces are kept in <key>_daily_pre_recal / <key>_trades_pre_recal."""
+import json
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from labs.engine import nna_tracker as nna, nna_twins_tracker as twins, tick_replay
 from labs.engine.charges import BROKERAGE_PER_LEG, GST, round_trip_charges
 from live.engine import nifty_omega as omega
+from config.labs_config import DB_PATH
 from storage.db import get_conn
 
 BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False, omega.ABI, {})
@@ -27,11 +35,17 @@ PRE_SNAP_BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], 
                            omega.PRE_SNAP_ABI, {})
 BACKFILL_BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
                            BACKFILL_VERSION, {})
+REBUILT_BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
+                          omega.ABI+'+backfill', {})
+V2_REBUILT_BOOK = twins.Twin(omega.V2_KEY, omega.V2_LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
+                             omega.V2_ABI+'+backfill', {})
+REBUILD_STATE = Path(DB_PATH).parent / 'omega_recal_rebuild.json'
+REBUILD_BATCH = 3                                       # sessions per paper-loop cycle
 
 
 def is_backfill(day):
     """True for a session before the forward paper start: its rows are a backfill, not forward paper."""
-    return str(day) < omega.START
+    return str(day) < omega.RECAL_START
 
 
 def _div30_bid(day, symbol, fill, asof):
@@ -161,9 +175,10 @@ def replay(day, data, asof, snap=None, late=None, div30=False):
     return trades
 
 
-def _record(day, asof, book):
-    data = omega.snapshots(day, asof)
-    trades = replay(day, data, asof, div30=book.key == omega.V2_KEY)
+def _record(day, asof, book, data=None):
+    """Replay `day` to `asof` with every rule (late EMA + snap, + DIV-30 for V2) on the recalibrated range; save it."""
+    data = data or omega.snapshots(day, asof)
+    trades = replay(day, data, asof, snap=True, late=True, div30=book.key == omega.V2_KEY)
     marks = sorted(data['alpha'])
     inp = dict(expiry=data['expiry'], range_lo=data['range_lo'], range_hi=data['range_hi'],
                marks=marks, alpha=[data['alpha'][mark] for mark in marks],
@@ -184,20 +199,83 @@ def run_paper_day(trade_date=None, now=None):
     now = now or datetime.now(omega.core.IST)
     asof = now.astimezone(omega.core.IST).replace(tzinfo=None) if now.tzinfo else now
     day = trade_date or asof.date().isoformat()
-    if day < omega.START:
-        return None
-    if day < omega.SNAP_START:
-        return _record(day, asof, PRE_SNAP_BOOK)
-    return _record(day, asof, BOOK if day >= omega.LATE_START else SNAP_BOOK)
+    if day < omega.RECAL_START:
+        return None                                 # history: rebuild_step()
+    return _record(day, asof, BOOK)
 
 
 def run_v2_paper_day(trade_date=None, now=None):
     now = now or datetime.now(omega.core.IST)
     asof = now.astimezone(omega.core.IST).replace(tzinfo=None) if now.tzinfo else now
     day = trade_date or asof.date().isoformat()
-    if day >= omega.V2_START:
+    if day >= omega.RECAL_START:
         return _record(day, asof, V2_BOOK)
     return None
+
+
+def _rebuild_day(day):
+    """One past session for both books, on one read of its data. Errors are saved as 'unavailable'."""
+    asof = datetime.combine(date.fromisoformat(day), time(15,30))
+    error = None
+    try:
+        data = omega.snapshots(day, asof)
+    except Exception as exc:
+        data, error = None, f'{type(exc).__name__}: {exc}'
+    out = {}
+    for book in (REBUILT_BOOK, V2_REBUILT_BOOK):
+        if data is not None:
+            try:
+                out[book.key] = _record(day, asof, book, data)
+                continue
+            except Exception as exc:
+                error = f'{type(exc).__name__}: {exc}'
+        conn = get_conn()
+        try:
+            twins._ensure_tables(conn, book.key)
+            twins._save(conn, day, book, None, error=error)
+        finally:
+            conn.close()
+        out[book.key] = dict(error=error)
+    return out
+
+
+def _archive_tables():
+    """Keep the rows the rebuild replaces (once): <key>_daily_pre_recal / <key>_trades_pre_recal."""
+    conn = get_conn()
+    try:
+        for key in (omega.KEY, omega.V2_KEY):
+            twins._ensure_tables(conn, key)
+            for part in ('daily', 'trades'):
+                conn.execute(f'CREATE TABLE IF NOT EXISTS {key}_{part}_pre_recal AS SELECT * FROM {key}_{part}')
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def rebuild_step(now=None, limit=REBUILD_BATCH, sessions=None):
+    """Rebuild the history (BACKFILL_START .. the day before RECAL_START or today, whichever is earlier) with the
+    recalibrated range and every rule, `limit` sessions a call, once per omega.ABI (state in REBUILD_STATE).
+    Returns None when there is nothing left to do."""
+    now = now or datetime.now(omega.core.IST)
+    today = (now.astimezone(omega.core.IST) if now.tzinfo else now).date()
+    state = json.loads(REBUILD_STATE.read_text()) if REBUILD_STATE.is_file() else {}
+    if state.get('abi') != omega.ABI:
+        state = dict(abi=omega.ABI, done=[], archived=False)
+    if state.get('complete'):
+        return None
+    if not state['archived']:
+        _archive_tables()
+        state['archived'] = True
+    last = (min(today, date.fromisoformat(omega.RECAL_START))-timedelta(days=1)).isoformat()
+    days = sessions(BACKFILL_START, last) if sessions else nna.sessions_with_quotes(BACKFILL_START, last)
+    todo = [d for d in days if d not in state['done']]
+    results = {}
+    for day in todo[:limit]:
+        results[day] = _rebuild_day(day)
+        state['done'].append(day)
+    state['complete'] = len(todo) <= limit
+    REBUILD_STATE.write_text(json.dumps(state))
+    return dict(rebuilt=len(results), left=max(len(todo)-limit, 0), last=max(results) if results else None)
 
 
 def run_backfill(start=BACKFILL_START, end=None, sessions=None):
@@ -227,11 +305,11 @@ def run_backfill(start=BACKFILL_START, end=None, sessions=None):
 def tab_data(conn, date_clause='', date_params=()):
     twins._ensure_tables(conn, omega.KEY)
     return omega.core.tab_data(conn, date_clause, date_params, prefix=omega.KEY,
-                               first_unseen=omega.START, extra={'label':omega.LABEL, 'backfill_before':omega.START})
+                               first_unseen=omega.RECAL_START, extra={'label':omega.LABEL, 'backfill_before':omega.RECAL_START})
 
 
 def tab_v2_data(conn, date_clause='', date_params=()):
     twins._ensure_tables(conn, omega.V2_KEY)
     rows, trades, stats = omega.core.tab_data(conn, date_clause, date_params, prefix=omega.V2_KEY,
-                                             first_unseen=omega.V2_START)
-    return rows, trades, dict(stats, label=omega.V2_LABEL, start=omega.V2_START)
+                                             first_unseen=omega.RECAL_START)
+    return rows, trades, dict(stats, label=omega.V2_LABEL, start=omega.RECAL_START, backfill_before=omega.RECAL_START)

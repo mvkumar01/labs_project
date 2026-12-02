@@ -45,19 +45,19 @@ def test_backfill_records_a_failed_session_as_unavailable(monkeypatch):
 
 def test_forward_day_is_still_refused_before_the_start():
     assert book.run_paper_day('2026-11-11', now=datetime(2026, 11, 11, 15, 30)) is None
-    assert book.is_backfill('2026-11-11') and not book.is_backfill(omega.START)
+    assert book.is_backfill('2026-11-11') and book.is_backfill(omega.START) and not book.is_backfill(omega.RECAL_START)
 
 
 def test_report_marks_backfill_trades_and_adds_a_note():
-    raw = [dict(id=1, trade_date='2026-11-11', status='closed', side='CALL', entry_ts='2026-11-11T09:31',
-                exit_ts='2026-11-11T09:50', net_rs=100.0, gross_rs=150.0, charges_rs=50.0, qty=130, entry_ask=100.0,
+    raw = [dict(id=1, trade_date='2026-12-02', status='closed', side='CALL', entry_ts='2026-12-02T09:31',
+                exit_ts='2026-12-02T09:50', net_rs=100.0, gross_rs=150.0, charges_rs=50.0, qty=130, entry_ask=100.0,
                 exit_bid=101.0, tradingsymbol='NIFTY25300CE'),
-           dict(id=2, trade_date='2026-11-12', status='closed', side='PUT', entry_ts='2026-11-12T09:31',
-                exit_ts='2026-11-12T09:50', net_rs=-50.0, gross_rs=0.0, charges_rs=50.0, qty=130, entry_ask=100.0,
+           dict(id=2, trade_date='2026-12-03', status='closed', side='PUT', entry_ts='2026-12-03T09:31',
+                exit_ts='2026-12-03T09:50', net_rs=-50.0, gross_rs=0.0, charges_rs=50.0, qty=130, entry_ask=100.0,
                 exit_bid=100.0, tradingsymbol='NIFTY25300PE')]
     rep = sr.make_report(raw, sr.SOURCES['nifty_omega'], 'nifty_omega', 'Nifty Omega')
     flags = {t['date']: t['backfill'] for t in rep['trades']}
-    assert flags == {'2026-11-11': True, '2026-11-12': False}
+    assert flags == {'2026-12-02': True, '2026-12-03': False}
     assert any(n.startswith('Backfill:') for n in rep['notes'])
     other = sr.make_report(raw, sr.SOURCES['nna_c1'], 'nna_c1', 'NNA')
     assert not any(t['backfill'] for t in other['trades']) and not any(n.startswith('Backfill') for n in other['notes'])

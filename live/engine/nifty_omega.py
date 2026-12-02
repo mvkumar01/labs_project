@@ -32,6 +32,16 @@ Late EMA entry (Vipin 2026-11-23, from LATE_START; research README 72-73, late_e
   scope    only the day's first entry: whichever comes first, a v2 signal or a confirmed pending cross; a newer
            EMA-blocked cross replaces an older pending one. The fresh entry after a snap and the PUT reclaim do not
            use pending crosses. Everything after the entry is unchanged.
+
+Recalibrated range (Vipin 2026-12-03, from RECAL_START; alphaIMB research/experiments/2026-12-01_omega_dec1_loss):
+  close    the alpha range is centred on the previous session's close re-estimated from deep in-the-money options,
+           not on the official close (since 3 Aug 2026 a closing-auction print): fwd(m) = median of K + C_mid - P_mid
+           over the nearest expiry's strikes 200-500 points from the money, at every minute 15:00-15:29 of the
+           previous session; offset = median(index - fwd) over 15:00-15:14 (index still printing); close = fwd at the
+           last minute with quotes + offset. Range = round50(close) +- 350 as before. No estimate (no quotes, no
+           index bars, or more than RECAL_MAX_GAP from the official close) -> the official close.
+  rules    from RECAL_START the paper books replay EVERY session (the rebuilt history too) with all of Omega 3's rules:
+           late EMA entry + snap exit (+ DIV-30 for V2); the date gates SNAP_START / LATE_START only describe history.
 """
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
@@ -46,7 +56,8 @@ from market_data.expiry import expiry_sort_date
 
 KEY = 'nifty_omega'
 LABEL = 'Nifty Omega'
-ABI = 'nifty-omega-v2-lateema30-g8-cap80-snapoi15-60-fresh1-delta70-prem12.5-20-fri12-retest45-put20'
+ABI = 'nifty-omega-v3-recal350itm-lateema30-g8-cap80-snapoi15-60-fresh1-delta70-prem12.5-20-fri12-retest45-put20'
+PRE_RECAL_ABI = 'nifty-omega-v2-lateema30-g8-cap80-snapoi15-60-fresh1-delta70-prem12.5-20-fri12-retest45-put20'
 V2_KEY = 'nifty_omega_v2'
 V2_LABEL = 'Nifty Omega V2'
 V2_START = '2026-11-30'
@@ -57,6 +68,8 @@ LOT = nna.LOT_SIZE
 START = '2026-11-12'
 SNAP_START = '2026-11-23'
 LATE_START = '2026-11-24'             # first session on the late EMA entry
+RECAL_START = '2026-12-03'            # first session on the recalibrated (deep-ITM) close; history rebuilt with it
+RECAL_FROM, RECAL_TO, RECAL_MAX_GAP = 200, 500, 400.0
 MINUTE = timedelta(minutes=1)
 PREMIUM_TARGETS = (12.5, 20.0)        # lot 1, lot 2: bid above the entry ask
 ADVERSE = {1: -30.0, -1: -20.0}       # alpha*side at or below this exits both lots
@@ -155,9 +168,63 @@ def after_exit(cause, side, decision, used):
     return None
 
 
-@lru_cache(maxsize=3)
-def prior_inputs(day, expiry):
+def recal_close(session):
+    """The session's close re-estimated from deep in-the-money options (module notes), or None."""
+    try:
+        frame = nna.options_frame(session)
+        bars = nna.spot_bars(session)
+    except Exception:                                   # no quotes / bars for that session: the official close
+        return None
+    if frame is None or frame.empty or not bars:
+        return None
+    frame = frame.copy()
+    frame['minute'] = pd.to_datetime(frame.timestamp, utc=False).dt.floor('min')
+    if frame.minute.dt.tz is not None:
+        frame['minute'] = frame.minute.dt.tz_convert(core.IST).dt.tz_localize(None)
+    frame['expiry'] = frame.expiry.astype(str).str.upper()
+    expiry = core.nearest_expiry(frame.expiry.unique(), session)
+    if not expiry:
+        return None
+    day0 = date.fromisoformat(session)
+    first, last = datetime.combine(day0, time(15, 0)), datetime.combine(day0, time(15, 29))
+    frame = frame[(frame.expiry == expiry) & frame.minute.between(first, last)]
+    bid, ask = pd.to_numeric(frame.bid, errors='coerce'), pd.to_numeric(frame.ask, errors='coerce')
+    frame = frame[(bid > 0) & (ask > 0) & (ask >= bid)].assign(mid=(bid+ask)/2,
+                                                              kind=frame.option_type.astype(str).str.upper())
+    frame = frame.sort_values('timestamp').drop_duplicates(['minute', 'strike', 'kind'], keep='last')
+    if frame.empty:
+        return None
+    table = frame.pivot_table(index=['minute', 'strike'], columns='kind', values='mid')
+    if 'CE' not in table or 'PE' not in table:
+        return None
+    rows = []                                           # (minute, index close, fwd)
+    for minute, group in table.groupby(level='minute'):
+        minute = minute.to_pydatetime() if hasattr(minute, 'to_pydatetime') else minute
+        bar = bars.get(minute)
+        spot = float(bar[3]) if bar is not None else float('nan')
+        ref = spot if minute.minute < 15 else (rows[-1][2] if rows else spot)
+        strikes = group.index.get_level_values('strike').astype(float)
+        fwd = pd.Series(strikes + group['CE'].to_numpy() - group['PE'].to_numpy())
+        far = (abs(strikes - ref) >= RECAL_FROM) & (abs(strikes - ref) <= RECAL_TO)
+        value = fwd[far].dropna().median() if isfinite(ref) else float('nan')
+        rows.append((minute, spot, float(value) if value == value else float('nan')))
+    calib = [s - f for m, s, f in rows if m.minute < 15 and isfinite(s) and isfinite(f)]
+    good = [f for m, s, f in rows if isfinite(f)]
+    if not calib or not good:
+        return None
+    offset = float(pd.Series(calib).median())
+    return round(good[-1] + offset, 2)
+
+
+@lru_cache(maxsize=6)
+def prior_inputs(day, expiry, recal=True):
+    """(close, close session, source, baseline, baseline session). recal: centre on recal_close (module notes)
+    from RECAL_START, and on every session of a rebuilt history; False = the official close."""
     close, close_date, source = nna.prev_close(day)
+    if recal:
+        estimate = recal_close(close_date)
+        if estimate is not None and abs(estimate - close) <= RECAL_MAX_GAP:
+            close, source = estimate, 'itm_parity_1529'
     base, baseline_date = nna.baseline(day, expiry)
     return close, close_date, source, base, baseline_date
 
@@ -183,7 +250,7 @@ def warmup(day):
     return pd.concat(history) if history else pd.Series(dtype=float)
 
 
-def snapshots(day, asof):
+def snapshots(day, asof, recal=True):
     frame = nna.options_frame(day)
     frame['minute'] = pd.to_datetime(frame.timestamp, utc=False).dt.floor('min')
     if frame.minute.dt.tz is not None:
@@ -196,7 +263,7 @@ def snapshots(day, asof):
     frame = frame[frame.expiry == expiry].copy()
     frame['type'] = frame.option_type.str.lower()
     frame = frame.sort_values('timestamp').drop_duplicates(['minute','strike','type'], keep='last')
-    close, close_date, source, base, baseline_date = prior_inputs(day, expiry)
+    close, close_date, source, base, baseline_date = prior_inputs(day, expiry, recal)
     lo, hi = core.range_for(close, 350, 50)
     expected = pd.MultiIndex.from_product([range(lo, hi+1, 50), ['ce','pe']], names=['strike','type'])
     b = base.set_index(['strike','type']).oi.reindex(expected, fill_value=0)

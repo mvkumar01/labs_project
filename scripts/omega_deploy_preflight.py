@@ -30,7 +30,7 @@ from live.engine import nifty_omega
 from live.nifty_omega_runner import affordable_lots
 from labs.engine.nifty_omega_book import BOOK
 from labs.ui.live_routes import offered_presets
-assert live_executor.expected_decision_abi(nifty_omega.KEY)==nifty_omega.ABI
+assert live_executor.expected_decision_abi(nifty_omega.KEY)==nifty_omega.V2_ABI
 assert BOOK.lots==2 and nifty_omega.KEY in offered_presets(None)
 assert [affordable_lots(funds,100,1.03) for funds in (5000,9000,20000)]==[0,1,2]
 result['imports_and_live_preset'] = True

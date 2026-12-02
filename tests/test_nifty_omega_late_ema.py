@@ -14,9 +14,9 @@ def first(alpha, ema, day=DAY, late=True, **kw):
 
 
 def test_versions():
-    assert omega.ABI.startswith('nifty-omega-v2-lateema30-g8-cap80-snapoi15-60-fresh1') and omega.LATE_START == '2026-11-24'
+    assert omega.ABI.startswith('nifty-omega-v3-recal350itm-lateema30-g8-cap80-snapoi15-60-fresh1') and omega.LATE_START == '2026-11-24'
     assert (omega.LATE_WAIT, omega.LATE_GROWTH, omega.LATE_CAP) == (30, 8.0, 80.0)
-    assert live_executor.expected_decision_abi(omega.KEY) == omega.ABI == book.BOOK.version
+    assert live_executor.expected_decision_abi(omega.KEY) == omega.V2_ABI and omega.ABI == book.BOOK.version   # live runs V2 (DIV-30)
 
 
 def test_blocked_cross_enters_when_the_ema_agrees_with_enough_growth():

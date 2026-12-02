@@ -1,5 +1,6 @@
 {% set st = nna_tw_stats or {} %}
 {% set v2 = active_live_tab == 'nifty_omega_v2' %}
+<p class="sub"><strong>Rule change from 3 December 2026 (recalibrated range, every rule, every day):</strong> the &plusmn;350 range is centred on the previous session&#39;s close re-estimated from deep in-the-money options at 15:29 (put-call parity on strikes 200&ndash;500 points from the money, offset calibrated on 15:00&ndash;15:14), not on the official closing-auction print; the official close is used only when there is no estimate. Every session runs all of the book&#39;s rules (late EMA entry and snap exit; V2 adds DIV-30). The whole history from June was rebuilt that way and is marked <em>backfill</em>; the earlier rows are kept in the database (<code>*_pre_recal</code>).</p>
 {% set cut = st.start if v2 else (st.backfill_before or '2026-11-12') %}
 {% if v2 %}
 <h1>{{ st.label or 'Nifty Omega V2' }} (paper)</h1>
