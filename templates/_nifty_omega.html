@@ -1,12 +1,11 @@
 {% set st = nna_tw_stats or {} %}
 {% set v2 = active_live_tab == 'nifty_omega_v2' %}
-<p class="sub"><strong>Rule change from 3 December 2026 (recalibrated range, every rule, every day):</strong> the &plusmn;350 range is centred on the previous session&#39;s close re-estimated from deep in-the-money options at 15:29 (put-call parity on strikes 200&ndash;500 points from the money, offset calibrated on 15:00&ndash;15:14), not on the official closing-auction print; the official close is used only when there is no estimate. Every session runs all of the book&#39;s rules (late EMA entry and snap exit; V2 adds DIV-30). The whole history from June was rebuilt that way and is marked <em>backfill</em>; the earlier rows are kept in the database (<code>*_pre_recal</code>).</p>
-{% set cut = st.start if v2 else (st.backfill_before or '2026-11-12') %}
+{% set cut = st.start if v2 else (st.backfill_before or '2026-12-03') %}
 {% if v2 %}
 <h1>{{ st.label or 'Nifty Omega V2' }} (paper)</h1>
 <p class="sub">Forward paper starts {{ cut }}. V2 adds DIV-30 to Omega’s existing two-lot strategy and Snap exit. On the first trade of the day, from 30 minutes after the entry signal, two consecutive five-minute marks must show Nifty at least 20 points against the signal and Alpha at least 10 points stronger in the trade direction. V2 then exits every remaining lot.</p>
-<p class="sub"><strong>Historical replay</strong> uses the recorded Omega paper entries and replays the November 19 Snap trade. DIV-30 fills use the one-minute option candle close at the end of the confirming mark.
-  <a href="{{ url_for('labs.live_strategy', tab=active_live_tab, date_to='2026-11-27') }}">Backfill only</a> ·
+<p class="sub"><strong>History</strong> (before {{ cut }}) is a replay with every rule on the recorded one-minute quotes; DIV-30 sells at the next minute&#39;s bid.
+  <a href="{{ url_for('labs.live_strategy', tab=active_live_tab, date_to='2026-12-02') }}">Backfill only</a> ·
   <a href="{{ url_for('labs.live_strategy', tab=active_live_tab, date_from=cut) }}">Forward paper only</a>
 </p>
 {% if st.trades is defined %}
@@ -22,6 +21,7 @@
 <p class="sub">Forward paper from {{ cut }}: {{ st.unseen_trades }} trades, &#8377;{{ '{:,.0f}'.format(st.unseen_net or 0) }}. Backfill before {{ cut }}: {{ st.trades - st.unseen_trades }} trades, &#8377;{{ '{:,.0f}'.format((st.net_rs or 0) - (st.unseen_net or 0)) }}.</p>
 {% endif %}
 {% endif %}
+<p class="sub"><strong>Rule change from 3 December 2026 (recalibrated range, every rule, every day):</strong> the &plusmn;350 range is centred on the previous session&#39;s close re-estimated from deep in-the-money options at 15:29 (put-call parity on strikes 200&ndash;500 points from the money, offset calibrated on 15:00&ndash;15:14), not on the official closing-auction print; the official close is used only when there is no estimate. Every session runs all of the book&#39;s rules (late EMA entry and snap exit; V2 adds DIV-30). The whole history from June was rebuilt that way and is marked <em>backfill</em>; the earlier rows are kept in the database (<code>*_pre_recal</code>).</p>
 {% if not nna_tw_rows %}
   <p class="empty">No sessions recorded in this date range.</p>
 {% else %}
