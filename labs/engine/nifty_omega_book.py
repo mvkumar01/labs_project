@@ -13,7 +13,9 @@ LATE EMA ENTRY: from omega.LATE_START the day's first entry may also come from a
 RECALIBRATED RANGE (from omega.RECAL_START, 3 Dec 2026): both books centre the range on the deep-ITM recalibrated
 close and run every rule on every session (Nifty Omega: late EMA + snap; V2: + DIV-30). The whole history from
 BACKFILL_START is rebuilt that way by rebuild_step() (paper loop, a few sessions a cycle, once per ABI) and labelled
-backfill; the rows it replaces are kept in <key>_daily_pre_recal / <key>_trades_pre_recal."""
+backfill; the rows it replaces are kept in <key>_daily_pre_recal / <key>_trades_pre_recal.
+A full replay costs about a minute of PA CPU a session, so on PA the history is rebuilt elsewhere (rebuild_export, same
+code and data) and the paper loop only imports REBUILD_IMPORT; the loop never replays history itself."""
 import json
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -40,6 +42,7 @@ REBUILT_BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], o
 V2_REBUILT_BOOK = twins.Twin(omega.V2_KEY, omega.V2_LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
                              omega.V2_ABI+'+backfill', {})
 REBUILD_STATE = Path(DB_PATH).parent / 'omega_recal_rebuild.json'
+REBUILD_IMPORT = Path(DB_PATH).parent / 'omega_recal_import.json'   # rows rebuilt off PA (rebuild_export)
 REBUILD_BATCH = 3                                       # sessions per paper-loop cycle
 
 
@@ -252,7 +255,47 @@ def _archive_tables():
         conn.close()
 
 
-def rebuild_step(now=None, limit=REBUILD_BATCH, sessions=None):
+def rebuild_export(path, days):
+    """Write the rebuilt rows of `days` (both books, from this database) to `path` for rebuild_import on PA."""
+    conn = get_conn()
+    try:
+        books = {}
+        for key in (omega.KEY, omega.V2_KEY):
+            out = {}
+            for part in ('daily', 'trades'):
+                cur = conn.execute(f'SELECT * FROM {key}_{part} WHERE trade_date IN ({",".join("?"*len(days))})', days)
+                cols = [c[0] for c in cur.description]
+                out[part] = [dict(zip(cols, row)) for row in cur.fetchall()]
+            books[key] = out
+    finally:
+        conn.close()
+    Path(path).write_text(json.dumps(dict(abi=omega.ABI, days=list(days), books=books)))
+
+
+def rebuild_import(payload):
+    """Replace every listed session of both books with the payload's rows, in one transaction."""
+    conn = get_conn()
+    try:
+        for key, parts in payload['books'].items():
+            if key not in (omega.KEY, omega.V2_KEY):
+                raise ValueError(f'not an Omega book: {key}')
+            twins._ensure_tables(conn, key)
+            for part in ('daily', 'trades'):
+                conn.executemany(f'DELETE FROM {key}_{part} WHERE trade_date=?', [(d,) for d in payload['days']])
+                for row in parts[part]:
+                    cols = list(row)
+                    conn.execute(f'INSERT INTO {key}_{part} ({",".join(cols)}) VALUES ({",".join("?"*len(cols))})',
+                                 [row[c] for c in cols])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return sum(len(p['daily']) for p in payload['books'].values())
+
+
+def rebuild_step(now=None, limit=REBUILD_BATCH, sessions=None, replay=False):
     """Rebuild the history (BACKFILL_START .. the day before RECAL_START or today, whichever is earlier) with the
     recalibrated range and every rule, `limit` sessions a call, once per omega.ABI (state in REBUILD_STATE).
     Returns None when there is nothing left to do."""
@@ -266,6 +309,18 @@ def rebuild_step(now=None, limit=REBUILD_BATCH, sessions=None):
     if not state['archived']:
         _archive_tables()
         state['archived'] = True
+        REBUILD_STATE.write_text(json.dumps(state))
+    if REBUILD_IMPORT.is_file():
+        payload = json.loads(REBUILD_IMPORT.read_text())
+        if payload.get('abi') != omega.ABI:
+            return dict(import_refused=f"abi {payload.get('abi')}")
+        n = rebuild_import(payload)
+        state.update(complete=True, imported=len(payload['days']))
+        REBUILD_STATE.write_text(json.dumps(state))
+        REBUILD_IMPORT.rename(REBUILD_IMPORT.with_suffix('.imported.json'))
+        return dict(imported_days=len(payload['days']), rows=n)
+    if not replay:
+        return None                                 # waiting for REBUILD_IMPORT (no history replay on PA)
     last = (min(today, date.fromisoformat(omega.RECAL_START))-timedelta(days=1)).isoformat()
     days = sessions(BACKFILL_START, last) if sessions else nna.sessions_with_quotes(BACKFILL_START, last)
     todo = [d for d in days if d not in state['done']]
