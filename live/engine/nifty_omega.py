@@ -47,6 +47,10 @@ from market_data.expiry import expiry_sort_date
 KEY = 'nifty_omega'
 LABEL = 'Nifty Omega'
 ABI = 'nifty-omega-v2-lateema30-g8-cap80-snapoi15-60-fresh1-delta70-prem12.5-20-fri12-retest45-put20'
+V2_KEY = 'nifty_omega_v2'
+V2_LABEL = 'Nifty Omega V2'
+V2_START = '2026-11-30'
+V2_ABI = ABI + '-div30-20spot-10alpha-2marks'
 SNAP_ABI = 'nifty-omega-v2-snapoi15-60-fresh1-delta70-prem12.5-20-fri12-retest45-put20'   # paper rows SNAP_START .. LATE_START
 PRE_SNAP_ABI = 'nifty-omega-v2-delta70-prem12.5-20-fri12-retest45-put20'   # paper rows before SNAP_START
 LOT = nna.LOT_SIZE
@@ -110,12 +114,30 @@ def snap_exit(data, side, signal_mark, minute):
     return against_share(then, now, side) >= SNAP_SHARE
 
 
-def decide(data, signal_mark, minute, side, bid, ask, targets, end=False, snap=True):
+def div30_exit(data, signal_mark, minute, side):
+    """Two consecutive qualifying five-minute marks on the day's first attempt."""
+    if minute.minute % 5 or minute - signal_mark < 35 * MINUTE:
+        return False
+    alphas, spots = data['alpha'], data.get('mark_spot', {})
+    entry_alpha, entry_spot = alphas.get(signal_mark), spots.get(signal_mark)
+    if entry_alpha is None or not isfinite(entry_alpha) or entry_spot is None or not 0 < entry_spot < float('inf'):
+        return False
+    for mark in (minute - 5 * MINUTE, minute):
+        alpha, spot = alphas.get(mark), spots.get(mark)
+        if (alpha is None or not abs(alpha) <= 200 or spot is None or not 0 < spot < float('inf')
+                or side * (entry_spot - spot) < 20 or side * (alpha - entry_alpha) < 10):
+            return False
+    return True
+
+
+def decide(data, signal_mark, minute, side, bid, ask, targets, end=False, snap=True, div30_mark=None):
     """decision_exit for `minute`, then the snap check when no exit fired for every held lot. A premium lot sold
     on the snap minute names the exit 'premium' (as a premium + alpha tie, and as the research's lot-1 reason)."""
     hit, reason = decision_exit(data['alpha'].get(minute), side, bid, ask, targets, end)
     if len(hit) < len(targets) and snap and snap_exit(data, side, signal_mark, minute):
         return list(targets), 'premium' if hit else 'snap_oi'
+    if len(hit) < len(targets) and div30_mark is not None and div30_exit(data, div30_mark, minute, side):
+        return list(targets), 'div30'
     return hit, reason
 
 
@@ -185,19 +207,25 @@ def snapshots(day, asof):
     pc = {m.to_pydatetime(): (float(p), float(c)) for m, p, c in
           zip(delta.index, delta.xs('pe', axis=1, level='type').sum(axis=1),
               delta.xs('ce', axis=1, level='type').sum(axis=1))}
-    alpha = {}
+    alpha, mark_spot = {}, {}
     for minute, group in marks.groupby('minute'):
         oi = group.set_index(['strike','type']).oi.reindex(expected)
         if oi.isna().any():
             continue
         delta = (oi-b).groupby(level='type').sum()
         den = delta.pe + delta.ce
-        alpha[minute.to_pydatetime()] = 100*(delta.pe-delta.ce)/den if den else 0.0
+        mark = minute.to_pydatetime()
+        alpha[mark] = 100*(delta.pe-delta.ce)/den if den else 0.0
+        if 'spot' in group:
+            spot = group.spot.median()
+            if isfinite(spot) and spot > 0:
+                mark_spot[mark] = float(spot)
     bars = nna.spot_bars(day)
     closes = pd.concat([warmup(day), completed_closes(bars, asof)])
     ema = compute_ema(closes, 9)-compute_ema(closes, 21)
     ema = ema.where(closes.notna() & (closes.notna().cumsum() >= 21))
-    return dict(bars=bars, alpha=alpha, pc=pc, ema=ema, frame=frame, expiry=expiry, expiry_date=expiry_sort_date(expiry),
+    return dict(bars=bars, alpha=alpha, mark_spot=mark_spot, pc=pc, ema=ema, frame=frame,
+                expiry=expiry, expiry_date=expiry_sort_date(expiry),
                 prev_close=close, prev_close_date=close_date, prev_close_source=source,
                 baseline_date=baseline_date, range_lo=lo, range_hi=hi)
 

@@ -57,6 +57,7 @@ def main() -> None:
     from labs.engine.sx_alpha_tracker import run_paper_day as run_sx_alpha_day
     from labs.engine.nna_tracker import run_paper_day as run_nna_day
     from labs.engine.nifty_omega_book import run_paper_day as run_omega_day
+    from labs.engine.nifty_omega_book import run_v2_paper_day as run_omega_v2_day
     from labs.engine.omega_sizing_twins import run_paper_day as run_omega_twins_day
     from labs.engine.omega_loss_cut import run_paper_day as run_omega_loss_cut_day
     from labs.engine.nna_twins_tracker import run_paper_day as run_nna_twins_day
@@ -113,6 +114,7 @@ def main() -> None:
         "sx_alpha": None,
         "nna_v1": None,
         "nifty_omega": None,
+        "nifty_omega_v2": None,
         "omega_twins": None,
         "omega_loss_cut": None,
         "nna_twins": None,
@@ -171,6 +173,7 @@ def main() -> None:
                 ("sx_alpha", run_sx_alpha_day),
                 ("nna_v1", run_nna_day),
                 ("nifty_omega", run_omega_day),
+                ("nifty_omega_v2", run_omega_v2_day),
                 ("omega_twins", run_omega_twins_day),   # after nifty_omega: derived from its rows
                 ("omega_loss_cut", run_omega_loss_cut_day),
                 ("nna_twins", run_nna_twins_day),

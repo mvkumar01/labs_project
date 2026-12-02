@@ -35,7 +35,9 @@ def entry_contract(user_id, conn_id, day):
     record = json.loads(raw) if raw else None
     if not record or record.get('day') != day:
         return None
-    return dict(strike=int(record['strike']), ask=float(record['ask']))
+    signal = record.get('div30_mark')
+    return dict(strike=int(record['strike']), ask=float(record['ask']),
+                div30_mark=datetime.fromisoformat(signal) if signal else None)
 
 
 def day_arm(user_id, conn_id, day, dry_run):
@@ -146,7 +148,8 @@ def execute(user_id, conn_id, adapter, now, dry_run):
                 hits, cause = omega.decide(data, signal_mark, decision, side,
                                            float(quote.bid) if quote is not None else None,
                                            contract['ask'] if contract else None, targets,
-                                           snap=day >= omega.SNAP_START)
+                                           snap=day >= omega.SNAP_START,
+                                           div30_mark=contract.get('div30_mark') if contract else None)
                 if hits:
                     quantity = max(quantity, len(hits)*omega.LOT)
                     reason = 'omega_'+cause
@@ -234,7 +237,9 @@ def execute(user_id, conn_id, adapter, now, dry_run):
     if arm is not None:
         svc.set_config(user_id, conn_id, 'omega_reentry', json.dumps(dict(arm, used=True)))
     # The premium targets are measured from this quote's ask, as in the paper book.
-    svc.set_config(user_id, conn_id, 'omega_entry', json.dumps(dict(day=day, strike=int(strike), ask=price)))
+    div30_mark = signal[0].isoformat() if arm is None and day >= omega.V2_START else None
+    svc.set_config(user_id, conn_id, 'omega_entry',
+                   json.dumps(dict(day=day, strike=int(strike), ask=price, div30_mark=div30_mark)))
     result = buy(lots)
     if not dry_run and not ex.filled_qty(result) and ex.stepped_down_lots(lots, result) == 1:
         lots = 1

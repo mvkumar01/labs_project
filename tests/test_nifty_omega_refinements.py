@@ -159,4 +159,4 @@ def test_lots_sell_on_the_bid_at_ask_plus_12_5_and_20():
 
 
 def test_the_live_decision_contract_names_the_refined_rules():
-    assert live_executor.expected_decision_abi(omega.KEY) == omega.ABI
+    assert live_executor.expected_decision_abi(omega.KEY) == omega.V2_ABI

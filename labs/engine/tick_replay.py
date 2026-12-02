@@ -170,6 +170,18 @@ class DayTicks:
             return (bid + ask) / 2, (ask - bid) / 2
         return (float(ltp), 0.0) if ltp == ltp and ltp > 0 else None
 
+    def first_bid(self, sym, start, asof, before):
+        """First positive recorded bid from start, available by asof and strictly before before."""
+        series = self._series(sym)
+        if series is None:
+            return None
+        times, _, bids, _ = series
+        end = min(bisect.bisect_right(times, asof), bisect.bisect_left(times, before))
+        for index in range(bisect.bisect_left(times, start), end):
+            if 0 < bids[index] < float('inf'):
+                return times[index], bids[index]
+        return None
+
     def held(self, pos, now, ltp):
         q = self.quote(pos.get("sym"), now)
         if q is None:

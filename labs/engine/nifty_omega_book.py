@@ -17,6 +17,8 @@ from live.engine import nifty_omega as omega
 from storage.db import get_conn
 
 BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False, omega.ABI, {})
+V2_BOOK = twins.Twin(omega.V2_KEY, omega.V2_LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
+                     omega.V2_ABI, {})
 BACKFILL_START = nna.PAPER_START                        # first month with option quotes in the shared archive
 BACKFILL_VERSION = omega.PRE_SNAP_ABI+'+backfill'                # sessions before omega.START: the v2 rules
 SNAP_BOOK = twins.Twin(omega.KEY, omega.LABEL, 2, omega.PREMIUM_TARGETS[0], omega.ADVERSE[1], False,
@@ -32,7 +34,19 @@ def is_backfill(day):
     return str(day) < omega.START
 
 
-def _trade(day, data, asof, signal, snap=True, cut=None, cut_reason='cut'):
+def _div30_bid(day, symbol, fill, asof):
+    """First usable recorded bid at or after five seconds from the mark's availability."""
+    if tick_replay.ready(day):
+        ticks = tick_replay.DayTicks(day)
+    elif tick_replay.live_ready(day):
+        tick_replay.forget_live(day)
+        ticks = tick_replay.DayTicks(day, source='live')
+    else:
+        return None
+    return ticks.first_bid(symbol, fill + timedelta(seconds=5), asof, fill + omega.MINUTE)
+
+
+def _trade(day, data, asof, signal, snap=True, cut=None, cut_reason='cut', div30=False):
     """One entry on `signal` (mark, side, ATM): both lots at the next minute's ask, lot 1 / lot 2 sold at the
     minute after the bid first reaches ask + 12.5 / + 20, or on an alpha, snap or end-of-day exit.
     cut: a decision minute from which every lot still held is sold at the next minute's bid (reason `cut_reason`)
@@ -62,19 +76,30 @@ def _trade(day, data, asof, signal, snap=True, cut=None, cut_reason='cut'):
             raise omega.core.BnAlphaInputError(f'Omega missing holding alpha {decision:%H:%M}')
         now_q = omega.contract_quote(data, decision, strike, side)
         hit, reason = omega.decide(data, mark, decision, side, float(now_q.bid) if now_q is not None else None,
-                                   ask, remaining, decision == end, snap)
+                                   ask, remaining, decision == end, snap, div30_mark=mark if div30 else None)
         if cut is not None and decision >= cut and len(hit) < len(remaining):
             hit, reason = list(remaining), 'premium' if hit else cut_reason
         if hit:
             fill = decision+omega.MINUTE
             if fill > asof:
                 break
-            bid = omega.contract_quote(data, fill, strike, side)
-            if bid is None:
-                raise omega.core.BnAlphaInputError(f'Omega missing exit bid {fill:%H:%M}')
+            tick = None
+            if reason == 'div30':
+                if asof < fill + timedelta(seconds=5):
+                    break
+                tick = _div30_bid(day, quote.tradingsymbol, fill, asof)
+            if tick is None:
+                bid = omega.contract_quote(data, fill, strike, side)
+                if bid is None:
+                    if reason == 'div30' and asof < fill + omega.MINUTE:
+                        break
+                    raise omega.core.BnAlphaInputError(f'Omega missing exit bid {fill:%H:%M}')
+                execution, price = fill, float(bid.bid)
+            else:
+                execution, price = tick
             spot = (data['bars'].get(fill) or data['bars'].get(decision) or (anchor,)*4)[0]
             for target in hit:
-                exits[target] = (fill, float(bid.bid), reason, spot)
+                exits[target] = (execution, price, reason, spot)
                 remaining.remove(target)
             exit_alpha = alpha
             if not remaining:
@@ -106,18 +131,18 @@ def _trade(day, data, asof, signal, snap=True, cut=None, cut_reason='cut'):
                 qty=2*omega.LOT, lots=2, quote_status='priced' if closed else 'open'), closing
 
 
-def replay(day, data, asof, snap=None, late=None):
+def replay(day, data, asof, snap=None, late=None, div30=False):
     """The day's trades: the first signal that passes the filters; after a snap exit (the first of the day) one
     fresh entry on the next signal; after a PUT loss exit (or a later PUT snap exit) the day's one re-entry.
     snap: run the snap exit (default: sessions from omega.SNAP_START). late: the late EMA first entry (default:
-    sessions from omega.LATE_START)."""
+    sessions from omega.LATE_START). div30: the V2 exit, active only on the first attempt."""
     snap = day >= omega.SNAP_START if snap is None else snap
     late = day >= omega.LATE_START if late is None else late
     signal = omega.first_signal(data, day, asof, late=late)
     trades, used = [], set()
     while signal is not None:
         try:
-            trade, closing = _trade(day, data, asof, signal, snap)
+            trade, closing = _trade(day, data, asof, signal, snap, div30=div30 and not trades)
         except omega.core.BnAlphaInputError:
             if not trades:
                 raise
@@ -138,7 +163,7 @@ def replay(day, data, asof, snap=None, late=None):
 
 def _record(day, asof, book):
     data = omega.snapshots(day, asof)
-    trades = replay(day, data, asof)
+    trades = replay(day, data, asof, div30=book.key == omega.V2_KEY)
     marks = sorted(data['alpha'])
     inp = dict(expiry=data['expiry'], range_lo=data['range_lo'], range_hi=data['range_hi'],
                marks=marks, alpha=[data['alpha'][mark] for mark in marks],
@@ -148,7 +173,7 @@ def _record(day, asof, book):
                   replay=tick_replay.ONE_MINUTE)
     conn = get_conn()
     try:
-        twins._ensure_tables(conn, omega.KEY)
+        twins._ensure_tables(conn, book.key)
         twins._save(conn, day, book, result)
     finally:
         conn.close()
@@ -164,6 +189,15 @@ def run_paper_day(trade_date=None, now=None):
     if day < omega.SNAP_START:
         return _record(day, asof, PRE_SNAP_BOOK)
     return _record(day, asof, BOOK if day >= omega.LATE_START else SNAP_BOOK)
+
+
+def run_v2_paper_day(trade_date=None, now=None):
+    now = now or datetime.now(omega.core.IST)
+    asof = now.astimezone(omega.core.IST).replace(tzinfo=None) if now.tzinfo else now
+    day = trade_date or asof.date().isoformat()
+    if day >= omega.V2_START:
+        return _record(day, asof, V2_BOOK)
+    return None
 
 
 def run_backfill(start=BACKFILL_START, end=None, sessions=None):
@@ -194,3 +228,10 @@ def tab_data(conn, date_clause='', date_params=()):
     twins._ensure_tables(conn, omega.KEY)
     return omega.core.tab_data(conn, date_clause, date_params, prefix=omega.KEY,
                                first_unseen=omega.START, extra={'label':omega.LABEL, 'backfill_before':omega.START})
+
+
+def tab_v2_data(conn, date_clause='', date_params=()):
+    twins._ensure_tables(conn, omega.V2_KEY)
+    rows, trades, stats = omega.core.tab_data(conn, date_clause, date_params, prefix=omega.V2_KEY,
+                                             first_unseen=omega.V2_START)
+    return rows, trades, dict(stats, label=omega.V2_LABEL, start=omega.V2_START)

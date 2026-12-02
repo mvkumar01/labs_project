@@ -1,12 +1,25 @@
+{% set st = nna_tw_stats or {} %}
+{% set v2 = active_live_tab == 'nifty_omega_v2' %}
+{% set cut = st.start if v2 else (st.backfill_before or '2026-11-12') %}
+{% if v2 %}
+<h1>{{ st.label or 'Nifty Omega V2' }} (paper)</h1>
+<p class="sub">Forward paper starts {{ cut }}. V2 adds DIV-30 to Omega’s existing two-lot strategy and Snap exit. On the first trade of the day, from 30 minutes after the entry signal, two consecutive five-minute marks must show Nifty at least 20 points against the signal and Alpha at least 10 points stronger in the trade direction. V2 then exits every remaining lot.</p>
+<p class="sub"><strong>Historical replay</strong> uses the recorded Omega paper entries and replays the November 19 Snap trade. DIV-30 fills use the one-minute option candle close at the end of the confirming mark.
+  <a href="{{ url_for('labs.live_strategy', tab=active_live_tab, date_to='2026-11-27') }}">Backfill only</a> ·
+  <a href="{{ url_for('labs.live_strategy', tab=active_live_tab, date_from=cut) }}">Forward paper only</a>
+</p>
+{% if st.trades is defined %}
+<p class="sub">Backfill: {{ st.trades - st.unseen_trades }} closed trades, &#8377;{{ '{:,.0f}'.format((st.net_rs or 0) - (st.unseen_net or 0)) }}. Forward paper: {{ st.unseen_trades }} closed trades, &#8377;{{ '{:,.0f}'.format(st.unseen_net or 0) }}.</p>
+{% endif %}
+{% else %}
 <h1>Nifty Omega (paper)</h1>
 <p class="sub">Forward paper starts 12 November 2026; rules refined 16 November 2026. NIFTY weekly options, two lots. A fresh five-minute alpha crossing of +30 or −30 requires EMA9 and EMA21 to agree on the completed candle. It is skipped when spot is within 10 points of the day&#39;s high (CALL) or low (PUT) as it stood 45 minutes earlier, or through it by less than 10; a later crossing can still trade. No entry on a Friday from 12:00. The strike is ATM, or on 0–1 days to expiry the strike with delta nearest 0.70 (up to 300 points in the money). One lot is sold when the bid reaches the entry ask +12.5, the other at +20. Both lots exit when alpha reaches +100 in favour, at −30 against a CALL or +20 against a PUT, and at the end of the day. After a PUT loss exit, one PUT re-entry is allowed when alpha crosses below 0 with the EMAs bearish, by 15:15.</p>
 <p class="sub"><strong>Rule change from 23 November 2026 (snap exit):</strong> in the 2nd to 5th minute after the signal mark, if no target or alpha exit has fired, both lots are sold at the next minute&#39;s bid when the one-minute alpha has fallen back below +15 in the trade&#39;s direction and at least 60% of the in-range open-interest change since the signal is against the trade (exit reason <em>snap_oi</em>). The first snap exit of the day does not arm the PUT re-entry; instead one fresh entry is allowed on the next normal signal, either side, which then runs the full rules. Sessions before 23 November ran without it.</p>
 <p class="sub"><strong>Rule change from 24 November 2026 (late EMA entry):</strong> for the day&#39;s first entry, a fresh &plusmn;30 alpha cross that fails only the EMA 9/21 check now waits up to 30 minutes for the EMA to agree. On the first 5-min mark where it does, the trade is taken if alpha (in the trade&#39;s direction) has grown by at least 8 points since the cross and is no higher than 80; otherwise the cross is dropped. The cross is cancelled if alpha falls back to 30 or less. The Friday and retest rules still apply. The fresh entry after a snap exit and the PUT re-entry are unchanged. Sessions before 24 November ran without it.</p>
-{% set st = nna_tw_stats or {} %}
-{% set cut = st.backfill_before or '2026-11-12' %}
 <p class="sub"><strong>Backfill:</strong> sessions before {{ cut }} were not traded forward. They were replayed afterwards with the current rules on the recorded one-minute quotes, and every such row is marked <em>backfill</em>. The rules were tuned on data from those months, so the backfill is in-sample. Only sessions from {{ cut }} are forward paper; 12&ndash;13 November ran under the earlier rules.</p>
 {% if st.trades is defined %}
 <p class="sub">Forward paper from {{ cut }}: {{ st.unseen_trades }} trades, &#8377;{{ '{:,.0f}'.format(st.unseen_net or 0) }}. Backfill before {{ cut }}: {{ st.trades - st.unseen_trades }} trades, &#8377;{{ '{:,.0f}'.format((st.net_rs or 0) - (st.unseen_net or 0)) }}.</p>
+{% endif %}
 {% endif %}
 {% if not nna_tw_rows %}
   <p class="empty">No sessions recorded in this date range.</p>
@@ -21,10 +34,10 @@
   </table>
   {% if nna_tw_trades %}
   <table>
-    <thead><tr><th>Date</th><th>Option</th><th>Entry</th><th>Lot 1 exit</th><th>Lot 2 exit</th><th>Net P&amp;L</th></tr></thead>
+    <thead><tr><th>Date</th><th>Option</th><th>Entry</th><th>Lot 1 exit</th><th>Lot 2 exit</th>{% if v2 %}<th>Exit reason</th>{% endif %}<th>Net P&amp;L</th></tr></thead>
     <tbody>
     {% for trade in nna_tw_trades %}
-      <tr><td>{{ trade.trade_date }}{% if trade.trade_date < cut %} <span class="muted">backfill</span>{% endif %}</td><td>{{ trade.tradingsymbol }}</td><td>{{ trade.entry_ts }}</td><td>{{ trade.lotA_ts or '—' }}</td><td>{{ trade.exit_ts or '—' }}</td><td>{{ '%.2f'|format(trade.net_rs) if trade.net_rs is not none else '—' }}</td></tr>
+      <tr><td>{{ trade.trade_date }}{% if trade.trade_date < cut %} <span class="muted">backfill</span>{% endif %}</td><td>{{ trade.tradingsymbol }}</td><td>{{ trade.entry_ts }}</td><td>{{ trade.lotA_ts or '—' }}</td><td>{{ trade.exit_ts or '—' }}</td>{% if v2 %}<td>{{ trade.exit_reason or '—' }}</td>{% endif %}<td>{{ '%.2f'|format(trade.net_rs) if trade.net_rs is not none else '—' }}</td></tr>
     {% endfor %}
     </tbody>
   </table>

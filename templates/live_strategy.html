@@ -241,7 +241,7 @@
     {% include '_oi_unwind.html' %}
     {% elif active_live_tab == 'nna_v1' %}
     {% include '_nna_alpha.html' %}
-    {% elif active_live_tab == 'nifty_omega' %}
+    {% elif active_live_tab in ['nifty_omega', 'nifty_omega_v2'] %}
     {% include '_nifty_omega.html' %}
     {% elif active_live_tab in ['omega_chop_half', 'omega_fade_streak'] %}
     {% include '_omega_twins.html' %}

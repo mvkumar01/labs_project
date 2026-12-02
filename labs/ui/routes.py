@@ -389,6 +389,7 @@ LIVE_TABS = {
     "sx_open1400": "SENSEX Alpha OPEN1400",
     "nna_v1": "Nifty New Alpha V1",
     "nifty_omega": "Nifty Omega",
+    "nifty_omega_v2": "Nifty Omega V2",
     "omega_chop_half": "Omega 3 · half after chop",
     "omega_fade_streak": "Omega 3 · fade 2-day streak",
     "omega_loss_cut": "Omega 3 · early loss cut",
@@ -1208,8 +1209,10 @@ def live_strategy():
                     nna_stats = {"error": str(exc)}
 
         # Nifty New Alpha V1 twins (paper): three books, one template.
-        if active_live_tab == "nifty_omega":
-            from labs.engine.nifty_omega_book import tab_data as omega_tab
+        if active_live_tab in ("nifty_omega", "nifty_omega_v2"):
+            from labs.engine import nifty_omega_book
+            omega_tab = (nifty_omega_book.tab_v2_data if active_live_tab == "nifty_omega_v2"
+                         else nifty_omega_book.tab_data)
             nna_tw_rows, nna_tw_trades, nna_tw_stats = omega_tab(conn, date_clause, date_params)
 
         # Nifty Omega 3 sizing twins (paper): Omega's trades, another size.
