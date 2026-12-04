@@ -67,6 +67,12 @@ MORE_BOOKS = {
                               "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
     "expiry_strangle_n2_k35": {"label": "NIFTY 2-day strangle 3.5σ", "instrument": "NIFTY options, expiries",
                                "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
+    "pm_low": {"label": "Portfolio Low · 2.5σ strangle", "instrument": "NIFTY + SENSEX options, expiries",
+               "size": "Rs 1 Cr · 30 lots a leg", "tab": "portfolio_mgmt"},
+    "pm_mid": {"label": "Portfolio Mid · ATM straddle", "instrument": "NIFTY + SENSEX options, expiries",
+               "size": "Rs 1 Cr · 30 lots a leg", "tab": "portfolio_mgmt"},
+    "pm_high": {"label": "Portfolio High · iron condor", "instrument": "NIFTY + SENSEX options, expiries",
+                "size": "Rs 1 Cr · 140 NIFTY / 147 SENSEX lots a leg", "tab": "portfolio_mgmt"},
     "crudem_combo": {"label": "CRUDEOILM Combo (6 rules)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
     "gold_cci": {"label": "GOLD CCI short", "instrument": "GOLD futures", "size": "1 lot"},
     "gold_cci_v2": {"label": "Gold CCI V2 · 3%", "instrument": "GOLD futures", "size": "1 lot · 3% daily net target"},
@@ -203,6 +209,25 @@ def _strangle_n2(conn, variant: str, today: str) -> dict:
     return _card(key, MORE_BOOKS[key], [{"trade_date": r["expiry"], "net": _f(r["net_rs"])} for r in closed], today,
                  capital=max((_f(r["margin_rs"]) for r in closed), default=0.0),
                  position="Flat between expiries", trades=len(closed), note=note)
+
+
+def _portfolio(conn, book: str, today: str) -> dict:
+    from labs.engine.portfolio_mgmt import CAPITAL, FUND_WEEK, summary, weekly
+    key = f"pm_{book}"
+    rows = _rows(conn, "SELECT und, expiry, status, period, net_rs FROM portfolio_mgmt_events WHERE book=?", (book,))
+    if not rows:
+        raise sqlite3.OperationalError(f"{key} not built yet")
+    parts = []
+    for per, label in (("backtest", "backfill on research prices (Dec 2025 - May 2026)"),
+                       ("backfill", "backfill on the bid/ask archive (Jun - 3 Dec 2026)"), ("forward", "forward from 4 Dec 2026")):
+        sm = summary([r for r in rows if r["period"] == per])
+        parts.append(f"{label}: {sm['events']} events, Rs {sm.get('net_rs', 0):,.0f}")
+    al = summary(rows)
+    note = ("BACKFILLED: everything before 4 Dec 2026 was replayed after the fact, not traded live. " + "; ".join(parts)
+            + (f". Worst week Rs {al['worst_week_rs']:,.0f}. Options P&L only; the liquid fund (Rs {FUND_WEEK:,.0f} a week) "
+               "is not included." if al.get("events") else "."))
+    return _card(key, MORE_BOOKS[key], weekly(rows), today, capital=CAPITAL, position="Flat between expiries",
+                 trades=al.get("events", 0), note=note, backfilled=True)
 
 
 def _tuesday_put(conn, today: str) -> dict:
@@ -407,6 +432,9 @@ def more_cards(conn: sqlite3.Connection, today: str) -> list[dict]:
         "expiry_strangle": lambda: _expiry_strangle(conn, today),
         "expiry_strangle_n2_k3": lambda: _strangle_n2(conn, "n2_k3", today),
         "expiry_strangle_n2_k35": lambda: _strangle_n2(conn, "n2_k35", today),
+        "pm_low": lambda: _portfolio(conn, "low", today),
+        "pm_mid": lambda: _portfolio(conn, "mid", today),
+        "pm_high": lambda: _portfolio(conn, "high", today),
         "crudem_combo": lambda: _mcx(conn, "crudem_combo", today),
         "gold_cci": lambda: _mcx(conn, "gold_cci", today),
         "gold_cci_v2": lambda: _gold_v2(conn, today),

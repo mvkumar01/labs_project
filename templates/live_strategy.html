@@ -206,6 +206,8 @@
     {% include '_expiry_strangle.html' %}
     {% elif active_live_tab == 'expiry_strangle_n2' %}
     {% include '_expiry_strangle_n2.html' %}
+    {% elif active_live_tab == 'portfolio_mgmt' %}
+    {% include '_portfolio_mgmt.html' %}
     {% elif active_live_tab == 'nifty_expiry_sale' %}
     {% include '_nifty_expiry_sale.html' %}
 
@@ -1252,7 +1254,7 @@
   })();
 </script>
 {% endif %}
-{% if active_live_tab in ('expiry_strangle', 'expiry_strangle_n2') %}
+{% if active_live_tab in ('expiry_strangle', 'expiry_strangle_n2', 'portfolio_mgmt') %}
 <script>
   (function () {
     const button = document.getElementById('expiry-strangle-backfill');

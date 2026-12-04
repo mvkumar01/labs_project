@@ -430,10 +430,19 @@ def run_backfill(*, end_date: str | None = None, limit: int = 6, rebuild: bool =
             n2 = {"done": [], "errors": {"n2": f"{type(exc).__name__}: {exc}"}, "remaining": 0}
         done += [f"NIFTY n2 {e}" for e in n2.get("done", [])]
         errors.update({f"NIFTY n2 {e}": v for e, v in n2.get("errors", {}).items()})
+        # the Portfolio Management books (portfolio_mgmt) share the daily closes and the loop
+        try:
+            from labs.engine import portfolio_mgmt
+            pm = portfolio_mgmt.run_backfill(conn, end_date=end_date, now=now, limit=limit, kite=kite or None)
+        except Exception as exc:                                      # noqa: BLE001 - never blocks the 2-sigma book
+            pm = {"done": [], "errors": {"pm": f"{type(exc).__name__}: {exc}"}, "remaining": 0}
+        done += [f"PM {e}" for e in pm.get("done", [])]
+        errors.update({f"PM {e}": v for e, v in pm.get("errors", {}).items()})
         _state(conn, "built_at", now.isoformat(timespec="seconds"))
         conn.commit()
-        remaining = 0 if errors else max(0, len(todo) - len([d for d in done if " n2 " not in d])) + n2.get("remaining", 0)
-        return {"done": done, "errors": errors, "remaining": remaining, "n2": n2}
+        own_done = [d for d in done if " n2 " not in d and not d.startswith("PM ")]
+        remaining = 0 if errors else (max(0, len(todo) - len(own_done)) + n2.get("remaining", 0) + pm.get("remaining", 0))
+        return {"done": done, "errors": errors, "remaining": remaining, "n2": n2, "pm": pm}
     finally:
         if own:
             conn.close()

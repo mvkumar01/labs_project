@@ -1,0 +1,75 @@
+{# Portfolio Management: Rs 1 Cr NIFTY + SENSEX Low / Mid / High option-selling books (included from live_strategy.html) #}
+    <section id="portfolio-mgmt-view">
+    <style>
+      #portfolio-mgmt-view .x-table { width:100%; max-width:100%; overflow-x:auto; margin:12px 0; }
+      #portfolio-mgmt-view .perf { width:max-content; min-width:100%; }
+      #portfolio-mgmt-view .perf td, #portfolio-mgmt-view .perf th { white-space:nowrap; }
+      #portfolio-mgmt-view .backfill-note { border-left:4px solid #d97706; padding:10px 14px; margin:12px 0; background:rgba(217,119,6,.08); }
+    </style>
+    {% set pm = portfolio_mgmt_stats or {} %}
+    <h1 id="portfolio-mgmt">Portfolio Management &middot; Low / Mid / High (paper)</h1>
+    <p class="sub">Three &#8377;1 Cr books, each trading every NIFTY (Tuesday) and SENSEX (Thursday) weekly expiry. At 15:25 on the
+      <strong>second</strong> session before the expiry day, sell at the bid and buy at the ask; d = &sigma;&radic;2, &sigma; = the
+      standard deviation of the index's last 20 daily log returns ending at the close before entry. Every leg is held and settles
+      at intrinsic on the expiry day's official close (STT on an in-the-money leg). No trade that week if India VIX closed at 25 or
+      more the day before entry, or a Union Budget / Lok Sabha result falls inside the hold.</p>
+    <ul class="sub">
+      <li><strong>Low</strong>: sell the call and put 2.5 d from spot, 30 lots a leg.</li>
+      <li><strong>Mid</strong>: sell the ATM call and put (strike nearest spot), 30 lots a leg.</li>
+      <li><strong>High</strong>: iron condor, sell 2 d and buy 4 d from spot on both sides, 140 lots NIFTY / 147 lots SENSEX a leg.
+        In real trading the SENSEX legs need working from 15:00 to 15:29 (protective legs first); the paper fill is the 15:25 quote.</li>
+    </ul>
+    {% if pm.error %}<p class="empty">Portfolio books unavailable ({{ pm.error }}).</p>{% else %}
+    <div class="backfill-note">
+      <strong>Back-filled history.</strong> These books were set up on 4 Dec 2026. Everything before that was replayed after the
+      fact, not traded live:
+      <strong>backtest</strong> rows (entries {{ pm.backfill_from }} to 31 May 2026) use {{ pm.sources.backtest }};
+      <strong>backfill</strong> rows (entries {{ pm.bidask_from }} to 3 Dec 2026) use the {{ pm.sources.backfill }};
+      <strong>forward</strong> rows (entries from {{ pm.forward_from }}) are the real paper test. The books were picked on NIFTY
+      2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.
+    </div>
+    <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Weeks up</th><th>Net &#8377;</th>
+      <th>NIFTY &#8377;</th><th>SENSEX &#8377;</th><th>% of &#8377;1 Cr</th><th>Worst week &#8377;</th><th>Max drawdown &#8377;</th>
+      <th>Worst event</th><th>Fund &#8377; (not in net)</th><th>Skipped</th></tr></thead><tbody>
+    {% for b, bk in pm.books.items() %}{% for per in ['backtest', 'backfill', 'forward', 'all'] %}{% set s = bk[per] %}
+      <tr><td>{{ bk.title }}</td><td>{{ per }}</td><td>{{ s.events }}</td>
+      {% if s.events %}<td>{{ s.up_weeks }} / {{ s.weeks }}</td>
+      <td class="{{ 'green' if s.net_rs > 0 else ('red' if s.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(s.net_rs) }}</td>
+      <td>&#8377;{{ "{:,.0f}".format(s.nifty_rs) }}</td><td>&#8377;{{ "{:,.0f}".format(s.sensex_rs) }}</td>
+      <td>{{ "%+.1f"|format(s.pct_capital) }}%</td>
+      <td class="{{ 'red' if s.worst_week_rs < 0 else '' }}">&#8377;{{ "{:,.0f}".format(s.worst_week_rs) }}</td>
+      <td>&#8377;{{ "{:,.0f}".format(s.max_dd_rs) }}</td>
+      <td>{{ s.worst_event }}: &#8377;{{ "{:,.0f}".format(s.worst_event_rs) }}</td>
+      <td>&#8377;{{ "{:,.0f}".format(s.fund_rs) }}</td>
+      {% else %}<td colspan="9" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
+    {% endfor %}{% endfor %}
+    </tbody></table></div>
+
+    {% for b, bk in pm.books.items() %}
+    <h2 id="pm-{{ b }}" style="margin-top:24px">{{ bk.title }} &middot; events</h2>
+    <div class="x-table"><table class="perf"><thead><tr><th>Entry</th><th>Expiry</th><th>Index</th><th>Source</th><th>Spot</th>
+      <th>&sigma;</th><th>VIX</th><th>Lots</th><th>Sold call / put</th>{% if b == 'high' %}<th>Bought call / put</th>{% endif %}
+      <th>Net credit</th><th>Settled</th><th>Expiry close</th><th>Net &#8377;</th></tr></thead><tbody>
+    {% for e in pm.events %}{% set r = e[b] %}{% if r %}<tr>
+      <td>{{ e.entry_date }}</td><td>{{ e.expiry }}</td><td>{{ e.und }}</td>
+      <td>{% if e.period == 'backtest' %}<span class="amber">backtest (back-filled)</span>{% elif e.period == 'backfill' %}<span class="muted">backfill</span>{% else %}<strong>forward</strong>{% endif %}</td>
+      <td>{{ "{:,.1f}".format(r.spot0) if r.spot0 else '—' }}</td><td>{{ "%.2f"|format(100 * r.sigma) if r.sigma else '—' }}%</td>
+      <td>{{ "%.1f"|format(r.vix) if r.vix else '—' }}</td><td>{{ r.lots }}</td>
+      {% if r.status == 'closed' %}
+      <td>{{ "%.0f"|format(r.call_strike) }} @ {{ "%.2f"|format(r.call_in) }} / {{ "%.0f"|format(r.put_strike) }} @ {{ "%.2f"|format(r.put_in) }}</td>
+      {% if b == 'high' %}<td>{{ "%.0f"|format(r.call_wing) }} @ {{ "%.2f"|format(r.call_wing_in) }} / {{ "%.0f"|format(r.put_wing) }} @ {{ "%.2f"|format(r.put_wing_in) }}</td>{% endif %}
+      <td>{{ "%.2f"|format(r.credit) }}</td><td>{{ "%.2f"|format(r.settle) }}</td><td>{{ "{:,.1f}".format(r.close_exit) }}</td>
+      <td class="{{ 'green' if r.net_rs > 0 else ('red' if r.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(r.net_rs) }}</td>
+      {% else %}<td colspan="{{ 6 if b == 'high' else 5 }}" class="amber">skipped: {{ r.reason }}</td>{% endif %}
+    </tr>{% endif %}{% endfor %}
+    </tbody></table></div>
+    {% endfor %}
+    <p class="note">Net &#8377; is the options P&amp;L after charges. &#8377;90 L of the &#8377;1 Cr is assumed in a pledged liquid fund at
+      6.5% (&#8377;{{ "{:,.0f}".format(pm.fund_week or 0) }} a week), shown separately. Margin figures in the study were approximations.
+      Paper-only strategy <code>portfolio_mgmt_v1</code>; it never calls a broker order API.</p>
+    {% endif %}
+    {% if not pm.error %}
+    <button type="button" id="expiry-strangle-backfill" class="btn-secondary">Refresh backfill</button>
+    <span id="expiry-strangle-backfill-status" class="muted"></span>
+    {% endif %}
+    </section>

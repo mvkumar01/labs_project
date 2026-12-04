@@ -6,6 +6,7 @@ from labs.services.book_overview_more import MORE_BOOKS
 DEFAULT_SPOTLIGHT = ("nifty_omega", "bn_selective_guard", "bn_selective", "proposer_nifty_scalper_v5")
 
 GROUPS = {
+    "portfolio": ("Portfolio Management", "Rs 1 Cr NIFTY + SENSEX option-selling portfolios: Low, Mid and High"),
     "crypto": ("Crypto", "Bitcoin, Ethereum and crypto strategies"),
     "commodities": ("Commodities", "Gold and crude oil strategies"),
     "nifty": ("Nifty", "NIFTY options and index strategies"),
@@ -18,6 +19,8 @@ GROUPS = {
 def asset_for(card):
     name = str(card.get("instrument", "")).upper().replace("BANK NIFTY", "BANKNIFTY")
     key = card["key"]
+    if key.startswith("pm_"):
+        return "portfolio"
     if key in {"risk_core", "expiry_strangle"} or ("NIFTY" in name and "SENSEX" in name):
         return "other"
     if "BANKNIFTY" in name:
@@ -38,8 +41,8 @@ def build_navigation(cards, asset=None, spotlight_keys=DEFAULT_SPOTLIGHT):
     groups = []
     for key, (label, description) in GROUPS.items():
         members = [c for c in cards if asset_for(c) == key]
-        # Dedicated asset tiles stay visible before their books are ready.
-        if members or key != "other":
+        # Dedicated asset tiles stay visible before their books are ready (Portfolio Management shows once its cards exist).
+        if members or key not in ("other", "portfolio"):
             groups.append(dict(key=key, label=label, description=description, cards=members,
                                count=len(members)))
     by_key = {c["key"]: c for c in cards}
