@@ -52,6 +52,7 @@ def test_seed_backfill_tab_card_and_group(market, tmp_path, monkeypatch):
     seed.to_csv(tmp_path / "seed.csv", index=False)
     monkeypatch.setattr(pm, "SEED", tmp_path / "seed.csv")
     conn = sqlite3.connect(tmp_path / "labs.db")
+    conn.row_factory = sqlite3.Row                                       # as labs get_conn()
     es._ensure_tables(conn)
     pm.ensure_tables(conn)
     c = _close_series()

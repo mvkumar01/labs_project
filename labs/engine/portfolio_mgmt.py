@@ -259,8 +259,8 @@ def run_backfill(conn: sqlite3.Connection, *, end_date: str, now: datetime, limi
             update_vix(conn, kite, now.date())
         except Exception as exc:                                      # noqa: BLE001 - stored VIX may be enough
             vix_error = f"{type(exc).__name__}: {exc}"[:200]
-    done_keys = set(conn.execute("SELECT DISTINCT und, expiry FROM portfolio_mgmt_events"))
-    have_vix = {d for (d,) in conn.execute("SELECT trade_date FROM portfolio_mgmt_vix")}
+    done_keys = {(r[0], r[1]) for r in conn.execute("SELECT DISTINCT und, expiry FROM portfolio_mgmt_events")}  # Row-safe
+    have_vix = {r[0] for r in conn.execute("SELECT trade_date FROM portfolio_mgmt_vix")}
     todo, waiting = [], []
     start = (date.fromisoformat(BIDASK_FROM) + timedelta(days=1)).isoformat()
     for und in UNDS:
