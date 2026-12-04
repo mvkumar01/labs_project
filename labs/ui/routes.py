@@ -415,7 +415,9 @@ LIVE_TABS = {
     "nifty_expiry_sale": "NIFTY Expiry Straddle Sale",
     "expiry_strangle": "Expiry strangle · NIFTY + SENSEX",
     "expiry_strangle_n2": "NIFTY 2-day strangle · 3σ / 3.5σ",
-    "portfolio_mgmt": "Portfolio Management · Low / Mid / High",
+    "pm_low": "Portfolio Low · 2.5σ strangle",
+    "pm_mid": "Portfolio Mid · ATM straddle",
+    "pm_high": "Portfolio High · iron condor",
     "nifty_tuesday_put": "NIFTY Tuesday Put",
     "infy_tcs_pair": "INFY / TCS pair",
     "risk_core": "Risk core · trend × vol",
@@ -1042,11 +1044,12 @@ def live_strategy():
             except Exception as exc:
                 expiry_strangle_n2_stats = {"error": str(exc)}
 
-        # Portfolio Management: Rs 1 Cr NIFTY + SENSEX Low / Mid / High books (paper): its own ledger and tab.
-        if active_live_tab == "portfolio_mgmt":
+        # Portfolio Management: Rs 1 Cr NIFTY + SENSEX Low / Mid / High books (paper): one tab per book.
+        if active_live_tab in ("pm_low", "pm_mid", "pm_high"):
             try:
                 from labs.engine.portfolio_mgmt import tab_stats as portfolio_mgmt_tab_stats
-                portfolio_mgmt_stats = portfolio_mgmt_tab_stats(conn, date_clause, date_params)
+                portfolio_mgmt_stats = portfolio_mgmt_tab_stats(conn, date_clause, date_params,
+                                                                book=active_live_tab[3:])
             except Exception as exc:
                 portfolio_mgmt_stats = {"error": str(exc)}
 

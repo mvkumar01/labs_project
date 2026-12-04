@@ -323,15 +323,17 @@ def summary(rows: list[dict]) -> dict:
     return out
 
 
-def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=()) -> dict:
+def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=(), book: str | None = None) -> dict:
+    """One book's tab (/labs/live?tab=pm_<book>), or all three when `book` is None."""
     ensure_tables(conn)
     clause = date_clause.replace("trade_date", "expiry")
-    cur = conn.execute(f"SELECT * FROM portfolio_mgmt_events WHERE 1=1 {clause} ORDER BY expiry DESC, und, book",
-                       tuple(date_params))
+    picked = [book] if book in BOOKS else list(BOOKS)
+    cur = conn.execute(f"SELECT * FROM portfolio_mgmt_events WHERE book IN ({','.join('?' * len(picked))}) {clause} "
+                       "ORDER BY expiry DESC, und, book", (*picked, *date_params))
     cols = [c[0] for c in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     books = {}
-    for b, cfg in BOOKS.items():
+    for b, cfg in ((b, BOOKS[b]) for b in picked):
         sel = [r for r in rows if r["book"] == b]
         books[b] = {**cfg, **{p: summary([r for r in sel if r["period"] == p]) for p in ("backtest", "backfill", "forward")},
                     "all": summary(sel)}
@@ -339,7 +341,7 @@ def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=()) -
     for r in rows:
         by_event.setdefault((r["expiry"], r["und"]), {})[r["book"]] = r
     events = [{"expiry": e, "und": u, "entry_date": next(iter(v.values()))["entry_date"],
-               "period": next(iter(v.values()))["period"], **{b: v.get(b) for b in BOOKS}}
+               "period": next(iter(v.values()))["period"], **{b: v.get(b) for b in picked}}
               for (e, u), v in sorted(by_event.items(), reverse=True)]
-    return {"books": books, "events": events, "sources": SOURCES, "forward_from": FORWARD_FROM,
+    return {"books": books, "book": book if book in BOOKS else None, "events": events, "sources": SOURCES, "forward_from": FORWARD_FROM,
             "bidask_from": BIDASK_FROM, "backfill_from": BACKFILL_FROM, "fund_week": FUND_WEEK, "capital": CAPITAL}

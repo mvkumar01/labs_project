@@ -78,11 +78,17 @@ def test_seed_backfill_tab_card_and_group(market, tmp_path, monkeypatch):
     assert "Back-filled history" in html and "High · 2σ / 4σ iron condor" in html and "none yet" in html
     assert "backtest (back-filled)" in html and "Refresh backfill" in html
     assert "&amp;sigma;" not in html and "&amp;#8377;" not in html
+    one = pm.tab_stats(conn, book="low")                                # the Low tile's own page: Low only
+    assert list(one["books"]) == ["low"] and one["book"] == "low" and all(set(e) & set(pm.BOOKS) == {"low"} for e in one["events"])
+    html1 = env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=one)
+    assert "Low · 2.5σ strangle (paper)" in html1 and "ATM straddle" not in html1 and "iron condor" not in html1
+    assert "Average a week" in html1 and 'id="pm-low"' in html1 and 'id="pm-mid"' not in html1
     assert "unavailable (boom)" in env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats={"error": "boom"})
     from labs.services import book_overview_more as more
     from labs.services.overview_navigation import asset_for, build_navigation
     cards = [more._portfolio(conn, b, "2026-06-02") for b in ("low", "mid", "high")]
-    assert [c["key"] for c in cards] == ["pm_low", "pm_mid", "pm_high"] and all(c["tab"] == "portfolio_mgmt" for c in cards)
+    assert [c["key"] for c in cards] == ["pm_low", "pm_mid", "pm_high"] and all("tab" not in c for c in cards)   # own tab each
+    assert "average Rs" in cards[0]["note"]
     assert all(c["note"].startswith("BACKFILLED") and c["capital"] == pm.CAPITAL for c in cards)
     assert cards[0]["trades"] == low["all"]["events"]
     assert all(asset_for(c) == "portfolio" for c in cards)

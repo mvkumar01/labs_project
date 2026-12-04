@@ -7,17 +7,18 @@
       #portfolio-mgmt-view .backfill-note { border-left:4px solid #d97706; padding:10px 14px; margin:12px 0; background:rgba(217,119,6,.08); }
     </style>
     {% set pm = portfolio_mgmt_stats or {} %}
-    <h1 id="portfolio-mgmt">Portfolio Management &middot; Low / Mid / High (paper)</h1>
-    <p class="sub">Three &#8377;1 Cr books, each trading every NIFTY (Tuesday) and SENSEX (Thursday) weekly expiry. At 15:25 on the
+    {% set one = pm.books[pm.book] if pm.book and pm.books else none %}
+    <h1 id="portfolio-mgmt">Portfolio Management &middot; {{ one.title if one else 'Low / Mid / High' }} (paper)</h1>
+    <p class="sub">{% if one %}One &#8377;1 Cr book{% else %}Three &#8377;1 Cr books, each{% endif %} trading every NIFTY (Tuesday) and SENSEX (Thursday) weekly expiry. At 15:25 on the
       <strong>second</strong> session before the expiry day, sell at the bid and buy at the ask; d = &sigma;&radic;2, &sigma; = the
       standard deviation of the index's last 20 daily log returns ending at the close before entry. Every leg is held and settles
       at intrinsic on the expiry day's official close (STT on an in-the-money leg). No trade that week if India VIX closed at 25 or
       more the day before entry, or a Union Budget / Lok Sabha result falls inside the hold.</p>
     <ul class="sub">
-      <li><strong>Low</strong>: sell the call and put 2.5 d from spot, 30 lots a leg.</li>
-      <li><strong>Mid</strong>: sell the ATM call and put (strike nearest spot), 30 lots a leg.</li>
-      <li><strong>High</strong>: iron condor, sell 2 d and buy 4 d from spot on both sides, 140 lots NIFTY / 147 lots SENSEX a leg.
-        In real trading the SENSEX legs need working from 15:00 to 15:29 (protective legs first); the paper fill is the 15:25 quote.</li>
+      {% if not one or pm.book == 'low' %}<li><strong>Low</strong>: sell the call and put 2.5 d from spot, 30 lots a leg.</li>{% endif %}
+      {% if not one or pm.book == 'mid' %}<li><strong>Mid</strong>: sell the ATM call and put (strike nearest spot), 30 lots a leg.</li>{% endif %}
+      {% if not one or pm.book == 'high' %}<li><strong>High</strong>: iron condor, sell 2 d and buy 4 d from spot on both sides, 140 lots NIFTY / 147 lots SENSEX a leg.
+        In real trading the SENSEX legs need working from 15:00 to 15:29 (protective legs first); the paper fill is the 15:25 quote.</li>{% endif %}
     </ul>
     {% if pm.error %}<p class="empty">Portfolio books unavailable ({{ pm.error }}).</p>{% else %}
     <div class="backfill-note">
@@ -28,20 +29,21 @@
       <strong>forward</strong> rows (entries from {{ pm.forward_from }}) are the real paper test. The books were picked on NIFTY
       2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.
     </div>
-    <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Weeks up</th><th>Net &#8377;</th>
+    <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Weeks up</th><th>Net &#8377;</th><th>Average a week &#8377;</th>
       <th>NIFTY &#8377;</th><th>SENSEX &#8377;</th><th>% of &#8377;1 Cr</th><th>Worst week &#8377;</th><th>Max drawdown &#8377;</th>
       <th>Worst event</th><th>Fund &#8377; (not in net)</th><th>Skipped</th></tr></thead><tbody>
     {% for b, bk in pm.books.items() %}{% for per in ['backtest', 'backfill', 'forward', 'all'] %}{% set s = bk[per] %}
       <tr><td>{{ bk.title }}</td><td>{{ per }}</td><td>{{ s.events }}</td>
       {% if s.events %}<td>{{ s.up_weeks }} / {{ s.weeks }}</td>
       <td class="{{ 'green' if s.net_rs > 0 else ('red' if s.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(s.net_rs) }}</td>
+      <td>&#8377;{{ "{:,.0f}".format(s.net_rs / s.weeks) }}</td>
       <td>&#8377;{{ "{:,.0f}".format(s.nifty_rs) }}</td><td>&#8377;{{ "{:,.0f}".format(s.sensex_rs) }}</td>
       <td>{{ "%+.1f"|format(s.pct_capital) }}%</td>
       <td class="{{ 'red' if s.worst_week_rs < 0 else '' }}">&#8377;{{ "{:,.0f}".format(s.worst_week_rs) }}</td>
       <td>&#8377;{{ "{:,.0f}".format(s.max_dd_rs) }}</td>
       <td>{{ s.worst_event }}: &#8377;{{ "{:,.0f}".format(s.worst_event_rs) }}</td>
       <td>&#8377;{{ "{:,.0f}".format(s.fund_rs) }}</td>
-      {% else %}<td colspan="9" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
+      {% else %}<td colspan="10" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
     {% endfor %}{% endfor %}
     </tbody></table></div>
 

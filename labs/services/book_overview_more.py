@@ -68,11 +68,11 @@ MORE_BOOKS = {
     "expiry_strangle_n2_k35": {"label": "NIFTY 2-day strangle 3.5σ", "instrument": "NIFTY options, expiries",
                                "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
     "pm_low": {"label": "Portfolio Low · 2.5σ strangle", "instrument": "NIFTY + SENSEX options, expiries",
-               "size": "Rs 1 Cr · 30 lots a leg", "tab": "portfolio_mgmt"},
+               "size": "Rs 1 Cr · 30 lots a leg"},
     "pm_mid": {"label": "Portfolio Mid · ATM straddle", "instrument": "NIFTY + SENSEX options, expiries",
-               "size": "Rs 1 Cr · 30 lots a leg", "tab": "portfolio_mgmt"},
+               "size": "Rs 1 Cr · 30 lots a leg"},
     "pm_high": {"label": "Portfolio High · iron condor", "instrument": "NIFTY + SENSEX options, expiries",
-                "size": "Rs 1 Cr · 140 NIFTY / 147 SENSEX lots a leg", "tab": "portfolio_mgmt"},
+                "size": "Rs 1 Cr · 140 NIFTY / 147 SENSEX lots a leg"},
     "crudem_combo": {"label": "CRUDEOILM Combo (6 rules)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
     "gold_cci": {"label": "GOLD CCI short", "instrument": "GOLD futures", "size": "1 lot"},
     "gold_cci_v2": {"label": "Gold CCI V2 · 3%", "instrument": "GOLD futures", "size": "1 lot · 3% daily net target"},
@@ -224,7 +224,8 @@ def _portfolio(conn, book: str, today: str) -> dict:
         parts.append(f"{label}: {sm['events']} events, Rs {sm.get('net_rs', 0):,.0f}")
     al = summary(rows)
     note = ("BACKFILLED: everything before 4 Dec 2026 was replayed after the fact, not traded live. " + "; ".join(parts)
-            + (f". Worst week Rs {al['worst_week_rs']:,.0f}. Options P&L only; the liquid fund (Rs {FUND_WEEK:,.0f} a week) "
+            + (f". Total Rs {al['net_rs']:,.0f} over {al['weeks']} traded weeks (average Rs {al['net_rs'] / al['weeks']:,.0f} a week)."
+               f" Worst week Rs {al['worst_week_rs']:,.0f}. Options P&L only; the liquid fund (Rs {FUND_WEEK:,.0f} a week) "
                "is not included." if al.get("events") else "."))
     return _card(key, MORE_BOOKS[key], weekly(rows), today, capital=CAPITAL, position="Flat between expiries",
                  trades=al.get("events", 0), note=note, backfilled=True)
