@@ -134,3 +134,21 @@ def test_backtest_result_names_its_source(monkeypatch):
                             robustness=False, detail=False)
     assert r["data_source"].startswith("Prices: NSE end-of-day files")
     assert px.index[-1].strftime("%Y-%m-%d") in r["data_source"]
+
+
+def test_kite_failure_falls_back_to_stored_candles_and_waits(monkeypatch, tmp_path):
+    monkeypatch.setattr(india, "DAILY_DIR", tmp_path)
+    india._kite_retry_after.clear()
+    stored = _px(np.linspace(100, 120, 60), start="2024-01-01")
+    stored.to_csv(tmp_path / "NIFTY.csv.gz", compression="gzip")
+    calls = []
+
+    class Broken:
+        def historical_data(self, *a, **k):
+            calls.append(1)
+            raise RuntimeError("token expired")
+    monkeypatch.setattr(india._time, "sleep", lambda s: None)
+    a = india.kite_daily("^NSEI", kite=Broken(), max_age_s=0)
+    b = india.kite_daily("^NSEI", kite=Broken(), max_age_s=0)         # inside the 30-minute wait: Kite not asked
+    assert len(a) == len(b) == 60 and len(calls) == 2
+    india._kite_retry_after.clear()

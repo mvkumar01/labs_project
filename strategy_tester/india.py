@@ -1,12 +1,12 @@
 """Indian prices from the exchanges' own records instead of Yahoo Finance.
 
 Shares (SYMBOL.NS; daily, weekly and monthly bars):
-  * 2018 onwards: Market Lab's NSE store, ~/market-lab/data/bars/1d/<SYMBOL>.pkl. NSE's end-of-day file (bhavcopy) for
-    every session, adjusted for splits, bonuses, consolidations, rights and demergers from NSE's corporate-action list,
-    and appended after each close by Market Lab.
-  * 2008 to Jan 2018: the tester's own store, built once from the same NSE files with the same adjustment
-    (data/strategy_tester/nse/early_bars.zip, one CSV per share), joined to the Market Lab file at their last common
-    session so the two read as one series.
+  * Recent years: Market Lab's NSE store, ~/market-lab/data/bars/1d/<SYMBOL>.pkl (from 2020 on PA). NSE's end-of-day
+    file (bhavcopy) for every session, adjusted for splits, bonuses, consolidations, rights and demergers from NSE's
+    corporate-action list, and appended after each close by Market Lab.
+  * 2008 to Jan 2020: the tester's own store, built once from the same NSE files with the same adjustment
+    (data/strategy_tester/nse/early_bars.zip, one CSV per share; tools/build_nse_store.py), joined to the Market Lab
+    file at their last common session so the two read as one series.
   * Dividends come from NSE's corporate-action list (data/strategy_tester/nse/dividends.csv, plus any newer months
     Market Lab has fetched) and are added back the way Yahoo's adjusted close does it: on each ex-date every earlier
     price is scaled by (1 - dividend / previous close). A holding therefore earns its dividends.
@@ -385,6 +385,8 @@ def last_session(df: pd.DataFrame) -> str:
 
 # --------------------------------------------------------------------------------------------------- indices
 _kite_lock = threading.Lock()
+_kite_retry_after: dict[str, float] = {}
+KITE_RETRY_S = 1800             # after a failed top-up, use the stored candles for 30 minutes before asking Kite again
 
 
 def _kite():
@@ -396,14 +398,14 @@ def _kite_days(kite, token: int, start: date, end: date) -> pd.DataFrame:
     rows, d = [], start
     while d <= end:
         e = min(end, d + timedelta(days=KITE_CHUNK_DAYS))
-        for attempt in range(4):
+        for attempt in range(2):
             try:
                 rows += kite.historical_data(token, datetime.combine(d, time(0, 0)), datetime.combine(e, time(23, 59)), "day")
                 break
-            except Exception as exc:
-                if attempt == 3:
+            except Exception:
+                if attempt == 1:
                     raise
-                _time.sleep(2 + 3 * attempt)
+                _time.sleep(2)
         _time.sleep(0.4)
         d = e + timedelta(days=1)
     if not rows:
@@ -428,7 +430,7 @@ def kite_daily(ticker: str, kite=None, max_age_s: float = 6 * 3600) -> pd.DataFr
         have = pd.read_csv(p, index_col=0, parse_dates=True, compression="gzip")
         if _time.time() - p.stat().st_mtime < max_age_s:
             return have
-    if os.environ.get("ST_KITE_DAILY", "1") != "1":
+    if os.environ.get("ST_KITE_DAILY", "1") != "1" or (have is not None and _time.time() < _kite_retry_after.get(name, 0)):
         if have is not None:
             return have
         raise Unavailable(f"no stored day candles for {name}")
@@ -454,6 +456,7 @@ def kite_daily(ticker: str, kite=None, max_age_s: float = 6 * 3600) -> pd.DataFr
         raise
     except Exception as exc:
         log.warning("Kite day candles for %s unavailable: %s", name, exc)
+        _kite_retry_after[name] = _time.time() + KITE_RETRY_S
         if have is not None:
             return have
         raise Unavailable(str(exc)) from exc

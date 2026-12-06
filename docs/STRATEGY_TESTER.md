@@ -58,10 +58,10 @@ any untracked copy of this package - deploy it as committed files like everythin
 
 | What | Source |
 |---|---|
-| Indian shares `.NS`, daily/weekly/monthly | NSE bhavcopy. 2018+: Market Lab's `~/market-lab/data/bars/1d/<SYM>.pkl` (adjusted for splits, bonuses, consolidations, rights, demergers; appended after each close by the Market Lab site). 2008 - Jan 2018: `data/strategy_tester/nse/early_bars.zip`, same NSE files and adjustment code, joined at the last common session. |
+| Indian shares `.NS`, daily/weekly/monthly | NSE bhavcopy. Recent years: Market Lab's `~/market-lab/data/bars/1d/<SYM>.pkl` (from 2020 on PA; adjusted for splits, bonuses, consolidations, rights, demergers; appended after each close by the Market Lab site). 2008 - Jan 2020: `data/strategy_tester/nse/early_bars.zip`, same NSE files and adjustment code, joined at the last common session. |
 | Dividends | NSE corporate actions (`dividends.csv`, ratio = dividend / raw close before the ex-date; newer months from Market Lab's `data/bhav/ca`). Back-adjusted like Yahoo's adjusted close, so a holding earns them. |
 | Fixes on Market Lab's 2018+ file | `schemes.csv`: demergers NSE lists only as "Scheme Of Arrangement" (applied when the ex-date open is 5-70% below the previous close). `ml_fixes.csv`: bonuses of preference shares (NCRPS) Market Lab read as share bonuses (TVS Motor Aug 2025 = fake 5x jump), undone only while the jump is still in the file. |
-| Indices `^NSEI ^NSEBANK ^BSESN ^CNXIT ^CNXFIN` daily | Kite day candles, cached in `data/strategy_tester/daily/` (topped up every 6 h). Hourly NIFTY/BANKNIFTY/SENSEX: the Kite minute store grouped 09:15, 10:15 ... 15:15. |
+| Indices `^NSEI ^NSEBANK ^BSESN ^CNXIT ^CNXFIN` daily | Kite day candles, cached in `data/strategy_tester/daily/` from 2005 (topped up every 6 h; after a failed top-up the stored file is used for 30 min). Checked on PA: identical to NSE's index files on all 1,712 common days (2020-26). Hourly NIFTY/BANKNIFTY/SENSEX: the Kite minute store grouped 09:15, 10:15 ... 15:15. |
 | Everything else (US shares, commodities, forex, crypto, BSE listings, ETFs, hourly shares) | Yahoo Finance. |
 | "Should I invest?" valuation/quality figures | Yahoo Finance. |
 

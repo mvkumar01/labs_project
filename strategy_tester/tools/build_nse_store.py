@@ -1,4 +1,7 @@
-"""Build the Strategy Tester's NSE files for 2008 .. Jan 2018 (one-off, on a machine with Market Lab's data).
+"""Build the Strategy Tester's NSE files for 2008 .. Jan 2020 (one-off, on a machine with Market Lab's data).
+
+Market Lab's files on PA start in January 2020 (locally they start in 2018), so the early store runs to the end of
+January 2020 and the tester joins the two at their last common session. 2018-2019 come from Market Lab's raw NSE files.
 
     python -m strategy_tester.tools.build_nse_store download <work_dir>   # NSE bhavcopies + corporate actions 2008-01 .. 2018-01
     python -m strategy_tester.tools.build_nse_store build <work_dir>      # <work_dir>/out: early_bars.zip, dividends.csv,
@@ -59,7 +62,7 @@ def build(work: Path) -> None:
     OUT.mkdir(exist_ok=True)
     ML_DATA = MARKET_LAB / "data"
     ML_RAW, ML_CA, ML_BARS = ML_DATA / "bhav" / "raw", ML_DATA / "bhav" / "ca", ML_DATA / "bars" / "1d"
-    CUT = pd.Timestamp("2018-01-31")
+    CUT = pd.Timestamp("2020-01-31")
 
     # ---- old-style split wording ("Fv Split Rs.10/- To Re.1/", "Face Value Split Rs 10 To Rs 5", "fv spl-rs10tors2")
     _orig_parse = H.parse_action
@@ -123,7 +126,10 @@ def build(work: Path) -> None:
     ch = H.symbol_changes()
 
     print("reading early raw files ...", flush=True)
-    early = pd.concat([H.read_day(p) for p in sorted((EARLY / "raw").glob("*.zip"))], ignore_index=True)
+    early_files = sorted((EARLY / "raw").glob("*.zip"))
+    seen = {p.stem for p in early_files}
+    early_files += [p for p in sorted(ML_RAW.glob("*.zip")) if p.stem not in seen and p.stem <= CUT.strftime("%Y-%m-%d")]
+    early = pd.concat([H.read_day(p) for p in early_files], ignore_index=True)
     early = early[early.date <= CUT]
     print("reading Market Lab raw files (closes only) ...", flush=True)
     late = pd.concat([H.read_day(p)[["symbol", "series", "date", "close", "turnover"]] for p in sorted(ML_RAW.glob("*.zip"))
@@ -139,7 +145,16 @@ def build(work: Path) -> None:
     late = late.sort_values("turnover").drop_duplicates(["sid", "date"], keep="last")
 
     # ---- early adjustment with early actions
-    H.CA_DIR = EARLY / "ca"
+    import shutil
+    ca_all = work / "ca_all"
+    shutil.rmtree(ca_all, ignore_errors=True)
+    ca_all.mkdir()
+    for f in sorted((EARLY / "ca").glob("*.json")):
+        shutil.copy(f, ca_all / f.name)
+    for f in sorted(ML_CA.glob("*.json")):
+        if f.stem <= CUT.strftime("%Y-%m") and not (ca_all / f.name).exists():
+            shutil.copy(f, ca_all / f.name)
+    H.CA_DIR = ca_all
     ca = H.actions()
     ca["sid"] = [H._final_symbol(s, d, ch) if s in ch else s for s, d in zip(ca.symbol, ca.ex)]
     ca = ca[ca.ex <= CUT]
