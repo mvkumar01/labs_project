@@ -190,6 +190,7 @@ def analyze(ticker: str) -> dict:
         "fundamentals": fundamentals,
         "factors": factors, "score": round(overall), "label": label, "summary": summary,
         "bull_points": bull, "bear_points": bear,
+        "data_source": f"Prices: {data.source_of(ticker, '1d')}." + (" Valuation and quality figures: Yahoo Finance." if fundamentals else ""),
         "strategy_fit": fit, "strategy_curves": curves,
         "series": {"price": price, "sma50": line(sma50), "sma200": line(sma200)},
     }

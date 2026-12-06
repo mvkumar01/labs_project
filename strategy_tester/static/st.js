@@ -25,7 +25,7 @@
         <section class="chip-section" id="recentWrap" hidden><div class="section-title">Recent</div><div class="chip-row" id="history"></div></section>
       </div>
       <section id="results" class="results" aria-live="polite"></section>
-      <footer class="disclaimer">Results are hypothetical. Daily and hourly prices come from Yahoo Finance (shares include dividends); NIFTY, BANKNIFTY and SENSEX intraday rules use Kite one-minute history, and option rules use recorded NSE/BSE bid/ask quotes. Estimated costs are included; taxes, financing and survivorship effects are not. Nothing here is financial advice.</footer>
+      <footer class="disclaimer">Results are hypothetical. Indian shares use NSE's own end-of-day files (adjusted for splits, bonuses, rights and demergers, dividends added back); Indian indices use Kite candles; NIFTY, BANKNIFTY and SENSEX intraday rules use Kite one-minute history, and option rules use recorded NSE/BSE bid/ask quotes. Other markets, BSE listings, ETFs and hourly bars for shares use Yahoo Finance; each result names its source. Estimated costs are included; taxes, financing and survivorship effects are not. Nothing here is financial advice.</footer>
     </div>`;
   const $ = (s) => shadow.querySelector(s);
   const stEl = $(".st");
@@ -252,7 +252,7 @@
     const el = $("#statusLine");
     try {
       const s = await api("/api/status");
-      const src = "Data: Yahoo Finance · Kite minute bars · NSE/BSE option quotes";
+      const src = "Data: NSE end-of-day files · Kite candles · NSE/BSE option quotes · Yahoo Finance for other markets";
       if (s.claude.enabled) { el.className = "statusline on"; el.innerHTML = `<span class="dot"></span><span>Claude · ${esc(s.claude.model)} · ${src}</span>`; }
       else { el.className = "statusline off"; el.title = "Set ANTHROPIC_API_KEY on the server to add Claude for prompt understanding and written commentary"; el.innerHTML = `<span class="dot"></span><span>Built-in parser · ${src}</span>`; }
     } catch { el.innerHTML = `<span class="dot"></span><span>Server unreachable</span>`; }
@@ -400,7 +400,7 @@
           ${opts.back && state.compare ? `<button class="back-btn" id="backBtn">${ICON.back} Back to comparison</button>` : ""}
         </div>
         ${specChips(resp.spec, r)}
-        ${(r.notes || []).length ? `<div class="notes">${r.notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
+        ${[...(r.notes || []), r.data_source].filter(Boolean).length ? `<div class="notes">${[...(r.notes || []), r.data_source].filter(Boolean).map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
       </div>`);
     if (r.verdict && r.verdict.label !== "Benchmark") {
       html.push(verdictBlock(null, { label: r.verdict.label, score: r.verdict.score, summary: r.verdict.summary, pros: r.verdict.pros, cons: r.verdict.cons }));
@@ -697,7 +697,7 @@
       <div>
         <div class="r-kicker">${assetPill(r.asset_class)}${f.sector ? `<span>${esc(f.sector)}</span><span>·</span><span>${esc(f.industry || "")}</span>` : ""}${parserPill(resp.spec)}</div>
         <h2 class="r-title">${esc(r.name)} <span class="sym">${esc(sym)}</span></h2>
-        <div class="r-sub">Investment scorecard based on trend, momentum, risk and track record${r.asset_class === "equity" ? ", plus valuation and business quality" : ""}. Data to ${st.date}.</div>
+        <div class="r-sub">Investment scorecard based on trend, momentum, risk and track record${r.asset_class === "equity" ? ", plus valuation and business quality" : ""}. Data to ${st.date}.${r.data_source ? " " + esc(r.data_source) : ""}</div>
         ${idx === 0 && (resp.spec?.notes || []).length ? `<div class="notes">${resp.spec.notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
       </div>
       <div class="price-head"><div class="price-big">${currency(sym)}${priceFmt(st.price)}</div><div class="${cls(st.change_1d)}" style="font-weight:600">${pct(st.change_1d, 2, true)} today</div></div>

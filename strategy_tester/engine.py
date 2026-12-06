@@ -291,6 +291,11 @@ def _line(series: pd.Series, intraday: bool, digits: int = 4) -> list[dict]:
 # ======================================================================================
 # High-level API
 # ======================================================================================
+def data_source_note(ticker: str, interval: str, df: pd.DataFrame) -> str:
+    from .data import source_of
+    return f"Prices: {source_of(ticker, interval)}, last bar {df.index[-1]:%Y-%m-%d}."
+
+
 def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str | None, end: str | None,
                  interval: str = "1d", cfg: BacktestConfig | None = None, robustness: bool = True,
                  detail: bool = True) -> dict:
@@ -325,6 +330,7 @@ def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str
         "config": asdict(cfg),
         "period": {"start": out.equity.index[0].strftime("%Y-%m-%d"), "end": out.equity.index[-1].strftime("%Y-%m-%d")},
         "metrics": metrics, "benchmark": bmetrics, "notes": notes,
+        "data_source": data_source_note(ticker, interval, df),
     }
     ppy = periods_per_year(out.equity.index)
     val: dict = {"monthly": V.monthly_stability(out.equity, cfg.capital, bench, position=out.position),

@@ -1,6 +1,8 @@
-"""Market data from Yahoo Finance: symbol resolution, asset-class detection and caching.
+"""Market data: symbol resolution, asset-class detection and caching.
 
-Two interchangeable providers:
+Indian shares (.NS) and the main Indian indices come from the exchanges' own records (see india.py); everything else
+from Yahoo Finance, through one of two interchangeable providers:
+
   * yfinance  - used when a recent version (>= 0.2.54) is installed.
   * direct    - a small built-in client for Yahoo's public chart/search/quoteSummary
                 endpoints, used when yfinance is missing or too old to talk to Yahoo
@@ -375,7 +377,7 @@ class PriceData:
     currency: str | None = None
 
 
-_mem_cache: dict[str, tuple[float, pd.DataFrame]] = {}
+_mem_cache: dict[str, tuple[float, pd.DataFrame, float]] = {}
 
 
 CACHE_VERSION = "v3"  # v2: intraday bars kept on the exchange clock (v1 cached them in UTC); v3: stale bars dropped
@@ -421,18 +423,41 @@ def _download(ticker: str, interval: str) -> pd.DataFrame:
     return df
 
 
+_sources: dict[tuple[str, str], str] = {}
+YAHOO = "Yahoo Finance"
+EXCHANGE_TTL_SECONDS = 1800   # exchange files are re-read every 30 minutes (Market Lab appends each session after the close)
+
+
+def source_of(ticker: str, interval: str = "1d") -> str:
+    """Where the bars for this ticker/interval came from (call after get_history)."""
+    return _sources.get((ticker.upper(), interval), YAHOO)
+
+
 def get_history(ticker: str, interval: str = "1d") -> pd.DataFrame:
+    """Bars for a ticker. Indian shares and indices come from the exchanges' own records (india.py: NSE end-of-day
+    files, Kite candles); everything else, and anything those cannot serve, from Yahoo Finance."""
     key = _cache_key(ticker, interval)
     now = time.time()
-    if key in _mem_cache and now - _mem_cache[key][0] < CACHE_TTL_SECONDS:
-        return _mem_cache[key][1]
+    hit = _mem_cache.get(key)
+    if hit and now - hit[0] < hit[2]:
+        return hit[1]
+    from . import india
+    if india.source(ticker, interval):
+        try:
+            df, label = india.history(ticker, interval)
+            _sources[(ticker.upper(), interval)] = label
+            _mem_cache[key] = (now, df, EXCHANGE_TTL_SECONDS)
+            return df
+        except india.Unavailable as exc:
+            log.info("exchange data unavailable for %s %s (%s): using Yahoo", ticker, interval, exc)
+    _sources[(ticker.upper(), interval)] = YAHOO
     path = CACHE_DIR / f"{key}.pkl"
     if path.exists() and now - path.stat().st_mtime < CACHE_TTL_SECONDS:
         df = pd.read_pickle(path)
     else:
         df = _download(ticker, interval)
         df.to_pickle(path)
-    _mem_cache[key] = (now, df)
+    _mem_cache[key] = (now, df, CACHE_TTL_SECONDS)
     return df
 
 

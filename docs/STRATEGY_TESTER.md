@@ -26,6 +26,8 @@ except Exception:
 - `ANTHROPIC_API_KEY` / `USE_CLAUDE=0` - optional Claude prompt parsing + commentary (off on PA: no key).
 - `ST_DATA_PROVIDER=direct|yfinance`, `ST_CACHE_DIR` (default `strategy_tester/data_cache/`, gitignored).
 - `ST_PARALLEL=1`, `ST_MAX_JOBS` - threads are off on PA web workers.
+- `ST_NSE_BARS` (Market Lab's `data/bars/1d`), `ST_NSE_CA`, `ST_NSE_DIR` (labs `data/strategy_tester/nse`),
+  `ST_DAILY_DIR` (Kite index day candles), `ST_KITE_DAILY=0` to never call Kite for them.
 
 ## Deploy caution
 
@@ -48,3 +50,28 @@ any untracked copy of this package - deploy it as committed files like everythin
   2025-03-18). Checked against NSE bhavcopy 2018-2026: otherwise the same prices, plus dividends in Yahoo's.
 - The "Should I invest?" price score was checked on NSE's point-in-time top 500 (month-ends 2021-2025): Unfavorable
   trailed the equal-weight market by ~9% over 12 months, Favorable beat it by ~2% (no costs); the page says so.
+
+## Data sources (2026-12-06)
+
+`data.get_history` asks `india.py` first and falls back to Yahoo when it cannot serve a ticker. Each result carries
+`data_source` ("Prices: ..., last bar ...") and the page shows it.
+
+| What | Source |
+|---|---|
+| Indian shares `.NS`, daily/weekly/monthly | NSE bhavcopy. 2018+: Market Lab's `~/market-lab/data/bars/1d/<SYM>.pkl` (adjusted for splits, bonuses, consolidations, rights, demergers; appended after each close by the Market Lab site). 2008 - Jan 2018: `data/strategy_tester/nse/early_bars.zip`, same NSE files and adjustment code, joined at the last common session. |
+| Dividends | NSE corporate actions (`dividends.csv`, ratio = dividend / raw close before the ex-date; newer months from Market Lab's `data/bhav/ca`). Back-adjusted like Yahoo's adjusted close, so a holding earns them. |
+| Fixes on Market Lab's 2018+ file | `schemes.csv`: demergers NSE lists only as "Scheme Of Arrangement" (applied when the ex-date open is 5-70% below the previous close). `ml_fixes.csv`: bonuses of preference shares (NCRPS) Market Lab read as share bonuses (TVS Motor Aug 2025 = fake 5x jump), undone only while the jump is still in the file. |
+| Indices `^NSEI ^NSEBANK ^BSESN ^CNXIT ^CNXFIN` daily | Kite day candles, cached in `data/strategy_tester/daily/` (topped up every 6 h). Hourly NIFTY/BANKNIFTY/SENSEX: the Kite minute store grouped 09:15, 10:15 ... 15:15. |
+| Everything else (US shares, commodities, forex, crypto, BSE listings, ETFs, hourly shares) | Yahoo Finance. |
+| "Should I invest?" valuation/quality figures | Yahoo Finance. |
+
+Market Lab pickles are written with numpy 2; the labs interpreter (numpy 1.21) reads them by mapping `numpy._core`
+to `numpy.core` while unpickling (`india._read_ml_pickle`).
+
+Checks (2026-12-06): 28 large shares vs Yahoo 2008-2026 - same price CAGR (SBIN, RELIANCE, ITC differ only by rights /
+demerger treatment, which Yahoo does not adjust), total return within 0.2 pp a year. 80 random shares with pre-2018
+splits/bonuses: the remaining differences are rights issues and demergers Yahoo leaves unadjusted. Scan of all 2,702
+served shares for days with open and close both beyond -50%/+100%: 46, all small shares relisting after suspensions or
+capital reductions (NSE lists no share action for them).
+
+Rebuild the early files with `strategy_tester/tools/build_nse_store.py` (needs Market Lab's raw NSE data locally).
