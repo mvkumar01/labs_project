@@ -302,5 +302,9 @@ tr.click:hover td { background: var(--accent-wash); }
   .kpi-value { font-size: 20px; }
   .factor { grid-template-columns: 100px 1fr 34px; }
   .r-title { font-size: 20px; }
+  /* the three-column performance table fits a phone without sideways scrolling */
+  .metric-table { font-size: 12px; }
+  .metric-table td, .metric-table th { padding: 6px 5px; }
+  .metric-table td:first-child { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

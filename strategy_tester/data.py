@@ -378,7 +378,7 @@ class PriceData:
 _mem_cache: dict[str, tuple[float, pd.DataFrame]] = {}
 
 
-CACHE_VERSION = "v2"  # v2: intraday bars kept on the exchange clock (v1 cached them in UTC)
+CACHE_VERSION = "v3"  # v2: intraday bars kept on the exchange clock (v1 cached them in UTC); v3: stale bars dropped
 
 
 def _cache_key(ticker: str, interval: str) -> str:
@@ -413,6 +413,11 @@ def _download(ticker: str, interval: str) -> pd.DataFrame:
     df["High"] = df[["Open", "High", "Low", "Close"]].max(axis=1)
     df["Low"] = df[["Open", "High", "Low", "Close"]].min(axis=1)
     df["Volume"] = df["Volume"].fillna(0)
+    if (df["Volume"] > 0).mean() >= 0.8:
+        # A share that normally trades: a bar with no volume and one price (O = H = L = C) is Yahoo filling a
+        # holiday or a lost session with the previous close (e.g. RELIANCE.NS on 2025-03-18, a normal NSE session
+        # of 15.7 million shares). Trading on it would fill orders at a price that never traded.
+        df = df[~((df["Volume"] == 0) & (df["High"] == df["Low"]))]
     return df
 
 

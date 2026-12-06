@@ -327,7 +327,8 @@ def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str
         "metrics": metrics, "benchmark": bmetrics, "notes": notes,
     }
     ppy = periods_per_year(out.equity.index)
-    val: dict = {"monthly": V.monthly_stability(out.equity, cfg.capital, bench), "sr_stats": V.sr_stats(out.equity)}
+    val: dict = {"monthly": V.monthly_stability(out.equity, cfg.capital, bench, position=out.position),
+                 "sr_stats": V.sr_stats(out.equity)}
     val["confidence"] = V.sharpe_confidence(val["sr_stats"], 1, None, ppy)
     if strategy_key != "buy_hold":
         val["random"] = V.random_entries(df, out.trades, start_i, 2 * (cfg.commission_bps + cfg.slippage_bps) / 1e4)
@@ -437,9 +438,14 @@ def strategy_verdict(r: dict) -> dict:
     if r["strategy"] == "buy_hold":
         return {"label": "Benchmark", "score": None, "pros": [], "cons": [],
                 "summary": "Buy & hold is the benchmark other strategies are measured against."}
+    # An intraday rule is judged against cash (zero), not against buying at the open and selling at the close every
+    # day: that "benchmark" pays its costs every session and loses heavily, so beating it proves nothing.
+    vs_bh = r.get("mode") not in ("intraday", "intraday_options")
     cagr, bcagr = m.get("cagr") or 0, b.get("cagr") or 0
     sh, bsh = m.get("sharpe") or 0, b.get("sharpe") or 0
     dd, bdd = m.get("max_drawdown") or 0, b.get("max_drawdown") or 0
+    calmar, bcalmar = m.get("calmar"), b.get("calmar")
+    expo = m.get("exposure")
     if cagr <= 0:
         score -= 25; cons.append(f"Lost money overall ({cagr:.1f}% a year).")
     if sh >= 1.0:
@@ -448,18 +454,31 @@ def strategy_verdict(r: dict) -> dict:
         score -= 15; cons.append(f"Low absolute risk-adjusted return (Sharpe {sh:.2f}; 0.5 or more is a common minimum bar).")
     if dd < -40:
         score -= 10; cons.append(f"A {dd:.0f}% drawdown is very hard to sit through in practice.")
-    if sh > bsh + 0.1:
-        score += 15; pros.append(f"Better risk-adjusted return than buy & hold (Sharpe {sh:.2f} vs {bsh:.2f}).")
-    elif sh < bsh - 0.1:
-        score -= 15; cons.append(f"Worse risk-adjusted return than buy & hold (Sharpe {sh:.2f} vs {bsh:.2f}).")
-    if cagr > bcagr:
-        score += 10; pros.append(f"Higher annual return than buy & hold ({cagr:.1f}% vs {bcagr:.1f}%).")
-    else:
-        cons.append(f"Lower annual return than simply holding ({cagr:.1f}% vs {bcagr:.1f}%).")
-    if dd > bdd * 0.75:
-        score += 10; pros.append(f"Shallower worst drawdown ({dd:.1f}% vs {bdd:.1f}%).")
-    elif dd < bdd:
-        score -= 10; cons.append(f"Deeper worst drawdown than buy & hold ({dd:.1f}% vs {bdd:.1f}%).")
+    dominated = False
+    if vs_bh:
+        if sh > bsh + 0.1:
+            score += 15; pros.append(f"Better risk-adjusted return than buy & hold (Sharpe {sh:.2f} vs {bsh:.2f}).")
+        elif sh < bsh - 0.1:
+            score -= 15; cons.append(f"Worse risk-adjusted return than buy & hold (Sharpe {sh:.2f} vs {bsh:.2f}).")
+        if cagr > bcagr:
+            score += 10; pros.append(f"Higher annual return than buy & hold ({cagr:.1f}% vs {bcagr:.1f}%).")
+        else:
+            cons.append(f"Lower annual return than simply holding ({cagr:.1f}% vs {bcagr:.1f}%).")
+        # return per point of drawdown (Calmar); within 10% of holding's counts as the same
+        better_calmar = calmar is None or bcalmar is None or calmar >= bcalmar - 0.1 * abs(bcalmar)
+        if dd > bdd * 0.75:
+            if better_calmar:
+                score += 10; pros.append(f"Shallower worst drawdown ({dd:.1f}% vs {bdd:.1f}%)" + (
+                    f" and {'more' if calmar >= bcalmar else 'about as much'} return for each point of drawdown "
+                    f"(Calmar {calmar:.2f} vs {bcalmar:.2f})." if calmar is not None
+                    and bcalmar is not None else "."))
+            else:
+                out = f", out of the market {100 - expo:.0f}% of the time" if expo is not None and expo < 95 else ""
+                cons.append(f"The shallower drawdown ({dd:.1f}% vs {bdd:.1f}%) comes from holding less{out}: for each point "
+                            f"of drawdown it earned less than holding (Calmar {calmar:.2f} vs {bcalmar:.2f}).")
+        elif dd < bdd:
+            score -= 10; cons.append(f"Deeper worst drawdown than buy & hold ({dd:.1f}% vs {bdd:.1f}%).")
+        dominated = cagr < bcagr and sh < bsh - 0.1 and not better_calmar
     nt = m.get("trades") or 0
     if nt < 10:
         score -= 10; cons.append(f"Only {nt} trades, which is too few to separate skill from luck.")
@@ -474,21 +493,36 @@ def strategy_verdict(r: dict) -> dict:
             score -= 10; cons.append(f"Did not work in the most recent 30% of the data (Sharpe {o:.2f} after {split['split_date']}).")
     val = r.get("validation") or {}
     wf = val.get("walk_forward")
+    wf_lags = False
     if wf:
         o, c_ = wf["oos"]["sharpe"], wf["oos"]["cagr"] or 0
         nf = len(wf["folds"])
-        if o > 0.3 and c_ > 0:
+        ob = wf.get("oos_benchmark") or {}
+        # "Passed" means it was worth trading over the alternative, not only that it made money: a strategy that
+        # earns less than holding, with a lower Sharpe, on the unseen periods did not pass.
+        wf_lags = vs_bh and ob.get("cagr") is not None and c_ < ob["cagr"] and o < (ob.get("sharpe") or 0)
+        if o > 0.3 and c_ > 0 and not wf_lags:
+            held = (f"; holding made {ob['cagr']:.1f}% a year, Sharpe {ob['sharpe']:.2f}" if vs_bh and ob.get("cagr") is not None
+                    else "")
             score += 15; pros.append(f"Passed walk-forward: settings picked on past data only made {c_:.1f}% a year on "
-                                     f"{nf} unseen periods (Sharpe {o:.2f}; {wf['folds_positive']}/{nf} periods positive).")
+                                     f"{nf} unseen periods (Sharpe {o:.2f}; {wf['folds_positive']}/{nf} periods positive{held}).")
         elif o <= 0:
             score -= 20; cons.append(f"Failed walk-forward: with settings picked on past data only, the unseen periods "
                                      f"lost money (Sharpe {o:.2f}; {wf['folds_positive']}/{nf} periods positive).")
+        elif wf_lags and c_ > 0:
+            score -= 10; cons.append(f"Walk-forward made money on {nf} unseen periods ({c_:.1f}% a year, Sharpe {o:.2f}), but "
+                                     f"simply holding made {ob['cagr']:.1f}% a year (Sharpe {ob['sharpe']:.2f}) over the same "
+                                     f"periods; it beat holding in {wf.get('folds_beat_bh', 0)}/{nf}.")
         else:
             cons.append(f"Weak walk-forward result on {nf} unseen periods (Sharpe {o:.2f}).")
     rnd = val.get("random")
     if rnd:
         if rnd["p_value"] <= 0.05:
-            score += 10; pros.append(f"Entry timing beat {rnd['percentile']:.0f}% of random entries with the same holding times.")
+            if (rnd.get("actual_avg_trade") or 0) > 0:
+                score += 10; pros.append(f"Entry timing beat {rnd['percentile']:.0f}% of random entries with the same holding times.")
+            else:
+                cons.append(f"Entry timing beat {rnd['percentile']:.0f}% of random entries, but its trades still lost money "
+                            f"on average after costs: better than chance is not yet a profit.")
         elif rnd["p_value"] > 0.3:
             score -= 15; cons.append(f"Random entries with the same holding times did about as well (the strategy beat only "
                                      f"{rnd['percentile']:.0f}% of them) - the result may come from the market, not the signal.")
@@ -501,9 +535,11 @@ def strategy_verdict(r: dict) -> dict:
         elif pr >= 95:
             pros.append(f"{pr:.0f}% likely that the true Sharpe is above zero {what}.")
     mon = val.get("monthly") or {}
-    if mon.get("positive_months") is not None and mon["months"] >= 12:
+    held = mon.get("invested_months", mon.get("months") or 0)
+    if mon.get("positive_months") is not None and held >= 12:
         if mon["positive_months"] < 45:
-            cons.append(f"Only {mon['positive_months']:.0f}% of months were positive (worst {mon['worst_month']:.1f}%).")
+            of = (f"of the {held} months it held a position" if held < (mon.get("months") or 0) else "of months")
+            cons.append(f"Only {mon['positive_months']:.0f}% {of} were positive (worst {mon['worst_month']:.1f}%).")
     sens = rob.get("sensitivity")
     if sens and sens.get("stability") is not None:
         st = sens["stability"]
@@ -513,18 +549,26 @@ def strategy_verdict(r: dict) -> dict:
             score -= 15; cons.append(f"Fragile: only {st:.0f}% of nearby parameter settings work, a sign of curve-fitting.")
     score = max(0, min(100, score))
     oos_ok = not split or split["out_of_sample"]["sharpe"] > 0
-    wf_ok = not wf or (wf["oos"]["sharpe"] > 0 and (wf["oos"]["cagr"] or 0) > 0)
-    rnd_ok = not rnd or rnd["p_value"] <= 0.2
+    wf_ok = not wf or (wf["oos"]["sharpe"] > 0 and (wf["oos"]["cagr"] or 0) > 0 and not wf_lags)
+    rnd_ok = not rnd or (rnd["p_value"] <= 0.2 and (rnd.get("actual_avg_trade") or 0) > 0)
     conf_ok = not conf or conf["probability"] >= 80
-    if (sh < 0.5 or not oos_ok or not wf_ok or not rnd_ok or not conf_ok) and score >= 65:
+    bh_ok = not vs_bh or sh >= bsh - 0.1    # "Promising" says it beat or matched holding risk-adjusted
+    if (sh < 0.5 or not oos_ok or not wf_ok or not rnd_ok or not conf_ok or not bh_ok) and score >= 65:
         score = 60  # gate: "Promising" needs a decent Sharpe, a working recent period, a passed walk-forward,
-        #             timing better than random entries and a Sharpe that is likely real
+        #             timing better than random entries, a Sharpe that is likely real and no worse than holding
     if sh < 0:
         score = min(score, 35)
+    if dominated:
+        score = min(score, 39)  # holding beat it on return, risk-adjusted return and return per point of drawdown
     label = "Promising" if score >= 65 else ("Mixed" if score >= 40 else "Weak")
     summary = {
         "Promising": "The strategy beat or matched buy & hold on a risk-adjusted basis and held up in robustness checks.",
         "Mixed": "There is some evidence for this strategy, but it has real weaknesses. Treat it as a starting point for research, not a ready system.",
         "Weak": "The evidence does not support trading this strategy as configured.",
     }[label]
+    if dominated:
+        summary = ("Simply holding did better on return, on risk-adjusted return and on return for each point of "
+                   "drawdown. The evidence does not support trading this strategy as configured.")
+    if not vs_bh and label == "Promising":
+        summary = "The rule made money after costs and held up in the robustness checks."
     return {"label": label, "score": round(score), "pros": pros, "cons": cons, "summary": summary}

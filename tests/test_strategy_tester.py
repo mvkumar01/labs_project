@@ -43,7 +43,7 @@ def test_intraday_bars_stay_on_the_exchange_clock(monkeypatch):
     monkeypatch.setattr(data._direct, "history", lambda t, i: raw)
     out = data._download("^NSEI", "1h")
     assert out.index[0] == pd.Timestamp("2026-11-02 09:15") and out.index.tz is None
-    assert data._cache_key("^NSEI", "1h").endswith("_v2")
+    assert data._cache_key("^NSEI", "1h").endswith("_v3")
 
 
 def test_indian_costs_and_no_overnight_shorts(prices):
@@ -193,7 +193,7 @@ def test_verdict_cannot_be_promising_without_passing_validation():
                            "sensitivity": {"stability": 90}}}
     good = {**base, "validation": {"walk_forward": {"oos": {"sharpe": 1.0, "cagr": 12}, "folds": [{}] * 5,
                                                     "folds_positive": 4},
-                                   "random": {"p_value": 0.01, "percentile": 99}, "confidence": {"probability": 97, "trials": 1}}}
+                                   "random": {"p_value": 0.01, "percentile": 99, "actual_avg_trade": 0.6}, "confidence": {"probability": 97, "trials": 1}}}
     assert engine.strategy_verdict(good)["label"] == "Promising"
     for bad in ({"walk_forward": {"oos": {"sharpe": -0.2, "cagr": -3}, "folds": [{}] * 5, "folds_positive": 1}},
                 {"random": {"p_value": 0.6, "percentile": 40}},
@@ -223,3 +223,49 @@ def test_unknown_symbol_is_corrected_or_reported(prices, monkeypatch):
     with pytest.raises(service.ServiceError) as e:
         service.query("backtest golden cross on QZXWV since 2018")
     assert e.value.status == 422 and "Couldn't find 'QZXWV'" in e.value.message
+
+def test_verdict_judges_against_holding_not_only_against_zero():
+    """Reliance-like case: made money, shallower drawdown only from sitting in cash, walk-forward positive but far
+    behind holding. It must not be credited with a 'passed walk-forward' or a drawdown pro, and it is Weak."""
+    r = {"strategy": "sma_cross",
+         "metrics": {"cagr": 3.0, "sharpe": 0.36, "max_drawdown": -18.1, "calmar": 0.17, "exposure": 15, "trades": 8},
+         "benchmark": {"cagr": 17.9, "sharpe": 0.75, "max_drawdown": -45.1, "calmar": 0.40},
+         "validation": {"walk_forward": {"oos": {"sharpe": 0.31, "cagr": 3.5}, "oos_benchmark": {"sharpe": 0.76, "cagr": 18.6},
+                                         "folds": [{}] * 8, "folds_positive": 4, "folds_beat_bh": 2},
+                        "monthly": {"months": 144, "invested_months": 30, "positive_months": 60.0, "worst_month": -7.1}}}
+    v = engine.strategy_verdict(r)
+    assert v["label"] == "Weak"
+    assert not any("Passed walk-forward" in p or "Shallower" in p for p in v["pros"])
+    assert any("simply holding made 18.6%" in c for c in v["cons"])
+    assert not any("months were positive" in c for c in v["cons"])      # 60% of the months it held a position
+
+
+def test_intraday_verdict_ignores_the_open_to_close_benchmark():
+    r = {"strategy": "intraday_rule", "mode": "intraday",
+         "metrics": {"cagr": -29, "sharpe": -1.1, "max_drawdown": -300, "calmar": -0.1, "trades": 2457},
+         "benchmark": {"cagr": -116, "sharpe": -1.8, "max_drawdown": -1195, "calmar": -0.1},
+         "validation": {"random": {"p_value": 0.01, "percentile": 99, "actual_avg_trade": -0.01}}}
+    v = engine.strategy_verdict(r)
+    assert v["label"] == "Weak"
+    assert not any("buy & hold" in p.lower() or "Entry timing beat" in p for p in v["pros"])
+
+
+def test_positive_months_count_only_months_with_a_position():
+    idx = pd.bdate_range("2020-01-01", "2020-12-31")
+    pos = pd.Series(0.0, index=idx)
+    pos["2020-03-01":"2020-04-30"] = 1
+    eq = pd.Series(100000.0, index=idx)
+    eq["2020-03-01":"2020-03-31"] = 101000.0
+    eq["2020-04-01":] = 102000.0
+    m = V.monthly_stability(eq, 100000.0, position=pos)
+    assert m["months"] == 12 and m["invested_months"] == 2 and m["positive_months"] == 100.0
+
+
+def test_stale_zero_volume_bars_are_dropped(monkeypatch):
+    idx = pd.bdate_range("2025-03-10", periods=10)
+    raw = pd.DataFrame({"Open": 10.0, "High": 11.0, "Low": 9.0, "Close": 10.5, "Volume": 1000.0}, index=idx)
+    raw.iloc[5] = [10.5, 10.5, 10.5, 10.5, 0.0]
+    monkeypatch.setattr(data, "yf", None)
+    monkeypatch.setattr(data._direct, "history", lambda t, i: raw)
+    out = data._download("RELIANCE.NS", "1d")
+    assert len(out) == 9 and idx[5] not in out.index

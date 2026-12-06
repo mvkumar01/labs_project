@@ -25,7 +25,7 @@
         <section class="chip-section" id="recentWrap" hidden><div class="section-title">Recent</div><div class="chip-row" id="history"></div></section>
       </div>
       <section id="results" class="results" aria-live="polite"></section>
-      <footer class="disclaimer">Results are hypothetical and based on historical Yahoo Finance data. They include estimated costs but not taxes, financing or survivorship effects. Nothing here is financial advice.</footer>
+      <footer class="disclaimer">Results are hypothetical. Daily and hourly prices come from Yahoo Finance (shares include dividends); NIFTY, BANKNIFTY and SENSEX intraday rules use Kite one-minute history, and option rules use recorded NSE/BSE bid/ask quotes. Estimated costs are included; taxes, financing and survivorship effects are not. Nothing here is financial advice.</footer>
     </div>`;
   const $ = (s) => shadow.querySelector(s);
   const stEl = $(".st");
@@ -252,7 +252,7 @@
     const el = $("#statusLine");
     try {
       const s = await api("/api/status");
-      const src = "Data: Yahoo Finance";
+      const src = "Data: Yahoo Finance · Kite minute bars · NSE/BSE option quotes";
       if (s.claude.enabled) { el.className = "statusline on"; el.innerHTML = `<span class="dot"></span><span>Claude · ${esc(s.claude.model)} · ${src}</span>`; }
       else { el.className = "statusline off"; el.title = "Set ANTHROPIC_API_KEY on the server to add Claude for prompt understanding and written commentary"; el.innerHTML = `<span class="dot"></span><span>Built-in parser · ${src}</span>`; }
     } catch { el.innerHTML = `<span class="dot"></span><span>Server unreachable</span>`; }
@@ -279,7 +279,7 @@
   });
 
   // ------------------------------------------------------------------ run
-  const STEPS = ["Understanding your request…", "Fetching market data from Yahoo Finance…", "Running the simulation…", "Computing risk metrics…", "Checking robustness…"];
+  const STEPS = ["Understanding your request…", "Fetching market data…", "Running the simulation…", "Computing risk metrics…", "Checking robustness…"];
   function showLoading() {
     clearCharts();
     stEl.classList.add("has-results");
@@ -387,6 +387,7 @@
   // ------------------------------------------------------------------ BACKTEST view
   function renderBacktest(out, r, resp, opts) {
     const m = r.metrics, b = r.benchmark, sym = r.symbol, intraday = !["1d", "1wk", "1mo"].includes(r.interval);
+    const bhl = r.benchmark_label || "Buy & hold", bhs = r.benchmark_label ? esc(r.benchmark_label) : "B&amp;H";
     const html = [];
     html.push(`
       <div class="card fade-in">
@@ -411,10 +412,10 @@
     };
     const kpi = (label, value, sub, cl = "") => `<div class="kpi fade-in"><div class="kpi-label">${label}</div><div class="kpi-value ${cl}">${value}</div><div class="kpi-sub">${sub}</div></div>`;
     html.push(`<div class="kpis">
-      ${kpi("Total return", pct(m.total_return, 1, true), `B&amp;H ${pct(b.total_return, 1, true)}`, cls(m.total_return))}
-      ${kpi("CAGR", pct(m.cagr, 2, true), `B&amp;H ${pct(b.cagr, 2, true)} ${d(m.cagr, b.cagr)}`)}
-      ${kpi("Sharpe ratio", num(m.sharpe), `B&amp;H ${num(b.sharpe)} ${d(m.sharpe, b.sharpe)}`)}
-      ${kpi("Max drawdown", pct(m.max_drawdown, 1), `B&amp;H ${pct(b.max_drawdown, 1)} ${d(m.max_drawdown, b.max_drawdown)}`, "neg")}
+      ${kpi("Total return", pct(m.total_return, 1, true), `${bhs} ${pct(b.total_return, 1, true)}`, cls(m.total_return))}
+      ${kpi("CAGR", pct(m.cagr, 2, true), `${bhs} ${pct(b.cagr, 2, true)} ${d(m.cagr, b.cagr)}`)}
+      ${kpi("Sharpe ratio", num(m.sharpe), `${bhs} ${num(b.sharpe)} ${d(m.sharpe, b.sharpe)}`)}
+      ${kpi("Max drawdown", pct(m.max_drawdown, 1), `${bhs} ${pct(b.max_drawdown, 1)} ${d(m.max_drawdown, b.max_drawdown)}`, "neg")}
       ${kpi("Win rate", pct(m.win_rate, 1), `Avg trade ${pct(m.avg_trade, 2, true)}`)}
       ${kpi("Trades", int(m.trades), `In market ${pct(m.exposure, 0)} of the time`)}
     </div>`);
@@ -436,7 +437,7 @@
       </div>`);
     html.push(`<div class="grid-3-2">
       <div class="card fade-in"><div class="card-title"><span>Monthly returns</span><span class="hint">strategy, %</span></div><div id="monthly"></div></div>
-      <div class="card fade-in"><div class="card-title"><span>Performance summary</span></div><div class="table-wrap">${metricsTable(m, b, sym)}</div></div>
+      <div class="card fade-in"><div class="card-title"><span>Performance summary</span></div><div class="table-wrap">${metricsTable(m, b, sym, r.benchmark_label ? bhs : "Buy &amp; hold")}</div></div>
     </div>`);
     if ((r.robustness || r.validation) && r.strategy !== "buy_hold") html.push(robustnessCard(r));
     html.push(commentaryCard(resp.commentary));
@@ -452,7 +453,7 @@
     const mfmt = (v) => money(v, sym);
     hoverLegend(eq, $("#eqLegend"), [
       { label: "Strategy", color: s1, series: sEq, data: r.series.equity },
-      { label: "Buy & hold", color: bench, series: sBh, data: r.series.benchmark, dash: true },
+      { label: bhl, color: bench, series: sBh, data: r.series.benchmark, dash: true },
     ], mfmt);
     scaleToggle($("#scaleSeg"), eq, wideRange(r.series.equity, r.series.benchmark));
 
@@ -464,7 +465,7 @@
     dd.timeScale().fitContent();
     hoverLegend(dd, $("#ddLegend"), [
       { label: "Strategy", color: s1, series: sDd, data: r.series.drawdown },
-      { label: "Buy & hold", color: bench, series: sBdd, data: r.series.benchmark_drawdown, dash: true },
+      { label: bhl, color: bench, series: sBdd, data: r.series.benchmark_drawdown, dash: true },
     ], (v) => pct(v, 1));
     syncCharts(eq, dd);
 
@@ -492,7 +493,7 @@
     if (csvBtn) csvBtn.addEventListener("click", () => downloadCSV(r));
   }
 
-  function metricsTable(m, b, sym) {
+  function metricsTable(m, b, sym, bhs = "Buy &amp; hold") {
     const rows = [
       ["Final equity", money(m.final_equity, sym), money(b.final_equity, sym)],
       ["Total return", pct(m.total_return, 1, true), pct(b.total_return, 1, true)],
@@ -511,7 +512,7 @@
       ["Beta to B&H", num(m.beta), "1.00"],
       ["Alpha (ann.)", pct(m.alpha, 2, true), ""],
     ];
-    return `<table class="metric-table"><thead><tr><th></th><th class="n">Strategy</th><th class="n">Buy &amp; hold</th></tr></thead><tbody>
+    return `<table class="metric-table"><thead><tr><th></th><th class="n">Strategy</th><th class="n">${bhs}</th></tr></thead><tbody>
       ${rows.map(([k, a, c]) => `<tr><td>${k}</td><td class="n">${a}</td><td class="n" style="color:var(--text-2)">${c}</td></tr>`).join("")}</tbody></table>`;
   }
 
@@ -542,6 +543,7 @@
   function robustnessCard(r) {
     const sp = r.robustness?.split, s = r.robustness?.sensitivity, v = r.validation || {};
     const wf = v.walk_forward, rnd = v.random, conf = v.confidence, mon = v.monthly, bs = v.bootstrap;
+    const bhs = r.benchmark_label ? esc(r.benchmark_label) : "Buy &amp; hold";
     const box = (lbl, value, sub, bad) => `<div class="split-box"><div class="lbl">${lbl}</div><div class="v ${bad ? "neg" : ""}">${value}<small>${sub}</small></div></div>`;
     const parts = [];
     if (wf) {
@@ -549,9 +551,9 @@
         <td class="n">${num(f.train_sharpe)}</td><td class="n ${cls(f.test_return)}">${pct(f.test_return, 1, true)}</td><td class="n ${cls(f.bh_return)}">${pct(f.bh_return, 1, true)}</td></tr>`).join("");
       parts.push(`<div class="card-title" style="margin-bottom:8px"><span>Walk-forward <span class="hint">· settings picked on the previous ${isNum(wf.train_bars) ? wf.train_bars + " bars" : esc(wf.train_bars)} only, then traded on the next ${isNum(wf.test_bars) ? wf.test_bars + " unseen bars" : "unseen " + esc(wf.test_bars)}</span></span></div>
         <div class="split-row">${box("Unseen periods, chained", `${pct(wf.oos.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos.sharpe)} · max DD ${pct(wf.oos.max_drawdown, 1)}`, !(wf.oos.sharpe > 0))}
-        ${box("Buy &amp; hold, same periods", `${pct(wf.oos_benchmark.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos_benchmark.sharpe)}`, false)}</div>
-        <div class="hint" style="margin:-6px 0 8px">${wf.folds_positive}/${wf.folds.length} periods positive · ${wf.folds_beat_bh}/${wf.folds.length} beat buy &amp; hold · the same settings were picked ${Math.round(wf.param_stability)}% of the time</div>
-        <div class="table-wrap"><table><thead><tr><th>Unseen period</th><th>Settings picked</th><th class="n">Train Sharpe</th><th class="n">Result</th><th class="n">B&amp;H</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+        ${box(`${bhs}, same periods`, `${pct(wf.oos_benchmark.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos_benchmark.sharpe)}`, false)}</div>
+        <div class="hint" style="margin:-6px 0 8px">${wf.folds_positive}/${wf.folds.length} periods positive · ${wf.folds_beat_bh}/${wf.folds.length} beat ${bhs.toLowerCase()} · the same settings were picked ${Math.round(wf.param_stability)}% of the time</div>
+        <div class="table-wrap"><table><thead><tr><th>Unseen period</th><th>Settings picked</th><th class="n">Train Sharpe</th><th class="n">Result</th><th class="n">${r.benchmark_label ? "Open→close" : "B&amp;H"}</th></tr></thead><tbody>${rows}</tbody></table></div>`);
     }
     const tiles = [];
     if (rnd) tiles.push(box("Timing vs random entries", `beat ${Math.round(rnd.percentile)}%`,
@@ -559,7 +561,7 @@
     if (conf) tiles.push(box(conf.trials > 1 ? `Likely real (best of ${conf.trials})` : "Likely real", `${Math.round(conf.probability)}%`,
       ` chance the true Sharpe is above ${conf.trials > 1 ? num(conf.hurdle_sharpe) + " (luck hurdle)" : "zero"}`, conf.probability < 80));
     if (mon && mon.positive_months != null) tiles.push(box("Monthly stability", `${Math.round(mon.positive_months)}%`,
-      ` of ${mon.months} months positive · worst ${pct(mon.worst_month, 1)} · ${mon.positive_years}/${mon.years} years up`, mon.positive_months < 45));
+      `${mon.invested_months != null && mon.invested_months < mon.months ? ` of the ${mon.invested_months} months with a position` : ` of ${mon.months} months`} positive · worst ${pct(mon.worst_month, 1)} · ${mon.positive_years}/${mon.years} years up`, mon.positive_months < 45));
     if (bs) tiles.push(box("90% range (resampled months)", `${pct(bs.cagr_p05, 1, true)} … ${pct(bs.cagr_p95, 1, true)}`,
       ` a year · Sharpe ${num(bs.sharpe_p05)} … ${num(bs.sharpe_p95)}`, bs.cagr_p05 < 0));
     if (sp) tiles.push(box(`Most recent 30% · after ${sp.split_date}`, num(sp.out_of_sample.sharpe), ` Sharpe · earlier 70%: ${num(sp.in_sample.sharpe)}`, !(sp.out_of_sample.sharpe > 0)));

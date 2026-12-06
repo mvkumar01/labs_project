@@ -169,9 +169,16 @@ def _monthly_returns(equity: pd.Series, capital: float) -> pd.Series:
 
 def monthly_stability(equity: pd.Series | None, capital: float, bench: pd.Series | None = None,
                       monthly: pd.Series | None = None, yearly: pd.Series | None = None,
-                      bench_monthly: pd.Series | None = None) -> dict:
-    """From an equity curve, or (non-compounding P&L, e.g. intraday) from monthly / yearly returns given directly."""
+                      bench_monthly: pd.Series | None = None, position: pd.Series | None = None) -> dict:
+    """From an equity curve, or (non-compounding P&L, e.g. intraday) from monthly / yearly returns given directly.
+    The share of positive months counts only months with a position (from `position`, or a non-zero monthly P&L):
+    a month spent in cash is neither a win nor a loss."""
     mr = monthly if monthly is not None else _monthly_returns(equity, capital)
+    if position is not None:
+        held = position.ne(0).groupby([position.index.year, position.index.month]).any().reindex(mr.index).fillna(False)
+    else:
+        held = mr != 0 if monthly is not None else pd.Series(True, index=mr.index)
+    mh = mr[held.to_numpy(bool)]
     streak = worst_streak = 0
     for v in mr:
         streak = streak + 1 if v < 0 else 0
@@ -183,7 +190,8 @@ def monthly_stability(equity: pd.Series | None, capital: float, bench: pd.Series
         yprev = ye.shift(1)
         yprev.iloc[0] = capital
         yr = ye / yprev - 1
-    out = {"months": int(len(mr)), "positive_months": float((mr > 0).mean() * 100) if len(mr) else None,
+    out = {"months": int(len(mr)), "invested_months": int(len(mh)),
+           "positive_months": float((mh > 0).mean() * 100) if len(mh) else None,
            "worst_month": float(mr.min() * 100) if len(mr) else None, "best_month": float(mr.max() * 100) if len(mr) else None,
            "longest_losing_streak": int(worst_streak), "years": int(len(yr)), "positive_years": int((yr > 0).sum())}
     if (bench is not None or bench_monthly is not None) and len(mr):

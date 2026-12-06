@@ -31,3 +31,20 @@ except Exception:
 
 PA's labs checkout is deployed by uploading committed files. A `git stash --include-untracked` on PA would remove
 any untracked copy of this package - deploy it as committed files like everything else.
+
+## Verdict rules (2026-12-06)
+
+- Daily/hourly strategies are judged against holding the same instrument. "Passed walk-forward" needs the unseen periods
+  to make money with a Sharpe above 0.3 and not trail holding on both return and Sharpe over the same periods.
+- A shallower drawdown counts as a strength only when return per point of drawdown (Calmar) is at least about holding's
+  (within 10%); otherwise it is reported as coming from time out of the market.
+- If holding beat the strategy on return, Sharpe and Calmar, the label is capped at Weak. "Promising" also needs a
+  Sharpe no worse than holding's.
+- Intraday and option rules are judged against cash: the "open to close daily" line pays costs every session and is
+  shown only for reference.
+- Timing that beats random entries is a strength only when the trades made money after costs.
+- Positive months are counted over months with a position; months in cash are neither wins nor losses.
+- Yahoo bars with no volume and a single price on a normally traded share are dropped (stale fills, e.g. RELIANCE.NS
+  2025-03-18). Checked against NSE bhavcopy 2018-2026: otherwise the same prices, plus dividends in Yahoo's.
+- The "Should I invest?" price score was checked on NSE's point-in-time top 500 (month-ends 2021-2025): Unfavorable
+  trailed the equal-weight market by ~9% over 12 months, Favorable beat it by ~2% (no costs); the page says so.

@@ -278,6 +278,7 @@ def run_options(rule: Rule, start: str | None, end: str | None, validate: bool =
                    "stop_loss_pct": None, "take_profit_pct": None, "trailing_stop_pct": None, "position_size": 1.0},
         "period": {"start": str(idx[0].date()), "end": str(idx[-1].date())},
         "metrics": metrics, "benchmark": pnl_metrics(bench_rs, None), "notes": notes,
+        "benchmark_label": "Open to close daily",
     }
     candles = [{"time": str(mk.days[d].date()), "open": round(float(mk.o[d, 0]), 2), "high": round(float(mk.h[d].max()), 2),
                 "low": round(float(mk.l[d].min()), 2), "close": round(float(mk.c[d, -1]), 2)} for d in days]
@@ -379,7 +380,7 @@ def run(rule: Rule, start: str | None, end: str | None, validate: bool = True) -
                    "slippage_bps": E.COST_BPS[1], "stop_loss_pct": None, "take_profit_pct": None,
                    "trailing_stop_pct": None, "position_size": 1.0},
         "period": {"start": str(mk.days[days[0]].date()), "end": str(mk.days[days[-1]].date())},
-        "metrics": metrics, "benchmark": bmetrics,
+        "metrics": metrics, "benchmark": bmetrics, "benchmark_label": "Open to close daily",
         "notes": [f"In points: {pnl.sum():+,.0f} over {len(trades):,} trades ({(pnl.sum() / max(len(trades), 1)):+.1f} a trade), "
                   f"worst day {pnl.min():+,.0f}, on {int((pnl != 0).sum()):,} trading days. Rs {rs_per_pt} a point "
                   f"({max(rule.lots, 1)} lot of {meta['lot']}); percentages are of Rs {CAPITAL:,.0f} capital.",

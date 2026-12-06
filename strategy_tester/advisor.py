@@ -171,6 +171,17 @@ def analyze(ticker: str) -> dict:
         "Neutral": "The evidence is mixed. Some factors support the instrument and others argue for caution.",
         "Unfavorable": "Most of the evidence currently argues for caution.",
     }[label]
+    # What the score is worth: its price part (trend, momentum, risk, track record) was checked on NSE's 500 most traded
+    # shares at each month-end Jan 2021 - Nov 2025 (point-in-time list, NSE prices, delisted shares included).
+    if ac == "equity" and data.is_indian(ticker):
+        summary += (" How much this score is worth: on NSE's 500 most traded shares (month-ends 2021-2025), shares whose "
+                    "price score read Unfavorable trailed the equal-weight market by about 9% over the next 12 months on "
+                    "average, and Favorable ones beat it by about 2%. Most of its value is in flagging weak shares; the "
+                    "valuation and quality parts could not be tested (only today's figures exist), and none of this "
+                    "includes costs or taxes.")
+    else:
+        summary += (" This score has only been checked on Indian shares; on other markets it is a description, "
+                    "not a tested signal.")
 
     return {
         "kind": "analysis",
