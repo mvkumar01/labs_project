@@ -154,13 +154,15 @@ def _early(sym: str) -> pd.DataFrame | None:
 
 
 def _join(early: pd.DataFrame | None, ml: pd.DataFrame) -> pd.DataFrame:
-    """Scale the early store to the Market Lab file's adjustment level at their last common session, then append."""
+    """Scale the early store to the Market Lab file's adjustment level at the switch-over (their first common session),
+    then append. Scaling there, not later in the overlap, keeps the seam continuous even when the two stores treat an
+    action inside the overlap differently (Market Lab adjusts 2018-19 scheme-of-arrangement demergers since its fix)."""
     if early is None or not len(early):
         return ml
     common = early.index.intersection(ml.index)
     if not len(common):
         return ml
-    d = common[-1]
+    d = common[0]
     k = float(ml.at[d, "Close"]) / float(early.at[d, "Close"])
     if not np.isfinite(k) or k <= 0:
         return ml

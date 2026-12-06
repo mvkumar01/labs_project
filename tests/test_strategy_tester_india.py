@@ -61,6 +61,13 @@ def test_join_scales_the_early_store_to_market_labs_level():
     assert joined.loc[ml.index, "Close"].tolist() == ml.Close.tolist()
 
 
+def test_join_is_continuous_when_market_lab_adjusts_inside_the_overlap():
+    early = _px([100, 100, 100, 60, 60], start="2017-12-28")     # unadjusted demerger drop on 3 Jan
+    ml = _px([60, 60, 60, 60], start="2018-01-01")               # Market Lab already scaled days before 3 Jan
+    joined = india._join(early, ml)
+    assert joined.Close.tolist() == pytest.approx([60] * 6)
+
+
 def test_misread_bonus_is_undone_only_while_the_fake_jump_is_there():
     bad = _px([130, 131, 662, 660], opens=[130, 131, 662, 661])  # Market Lab divided early prices by 5
     fixes = pd.DataFrame({"sid": ["TVSMOTOR"], "ex": [bad.index[2]], "factor": [0.2]})
