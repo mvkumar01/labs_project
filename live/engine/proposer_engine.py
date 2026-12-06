@@ -79,9 +79,22 @@ STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE = "proposer_nifty_scalper_v3_reverse"
 # points on the way, or after a doji / hammer / inverted hammer 1-min candle. In-sample 1 Jul - 30 Oct 2026: +10.90L vs
 # V3's +1.29L, carried by three days (alphaIMB REBUILD sec. 56-57; Vipin, 2026-11-02).
 STRATEGY_VERSION_NIFTY_SCALPER_V4 = "proposer_nifty_scalper_v4"
+# Nifty Scalper V5 guard: the paper book Nifty Scalper V5 (V4's entries and prints every 3 minutes; out only on the 2.5%
+# day target - banked once the realised fill reaches 75% of it - or the NIFTY loss floor, no spot target / premium floor
+# / print flip / early exit; the day banks whatever the book) with three loss rules: the floor is a fixed 40 NIFTY points
+# (not 150 SENSEX points scaled), no new entry after the day's first trade that closes with a net loss, and no new entry
+# once India VIX has closed a complete 1-min bar above 16 today (live/engine/vix_gate.py). Paper twin
+# proposer_nifty_scalper_v5_guard, in-sample 8 Jun - 4 Dec 2026 on ticks: +16.96L, 5 loss days vs V5's +6.94L (alphaIMB
+# research/experiments/2026-12-04_scalper_v5_loss_stop; Vipin, 2026-12-06).
+STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD = "proposer_nifty_scalper_v5_guard"
 NIFTY_SCALPER_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V1, STRATEGY_VERSION_NIFTY_SCALPER_V3,
-                                    STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE, STRATEGY_VERSION_NIFTY_SCALPER_V4})
-ENTRY_BLOCK_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V4})
+                                    STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE, STRATEGY_VERSION_NIFTY_SCALPER_V4,
+                                    STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
+ENTRY_BLOCK_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V4, STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
+# Versions whose entries pass live/engine/vix_gate.py's one-loss stop and India VIX gate (the runner applies them).
+GUARD_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
+V5_GUARD_DAY_TARGET_PCT = 0.025
+V5_GUARD_NIFTY_FLOOR_PTS = 40.0
 # OI Unwind: the paper books' rule, one index per connection (live/engine/oi_unwind_engine.py). This engine's
 # parameters do not apply; the versions start with "proposer" so that this runner owns them and live_runner skips them.
 STRATEGY_VERSION_OI_UNWIND_NIFTY = "proposer_oi_unwind_nifty_v1"
@@ -127,6 +140,10 @@ class ProposerParams:
     # early_adverse_secs of the entry. On only for Nifty Scalper V4 at the 1.5% and 2.5% day targets (params_for).
     early_adverse_pts: float = 0.0
     early_adverse_secs: float = 0.0
+    # False: an open position ignores the predictor (no signal-flip exit), as the Nifty Scalper V5 paper book.
+    exit_on_print: bool = True
+    # A NIFTY loss floor in NIFTY points, used as is by scaled_for_nifty instead of scaling spot_floor_pts (0 = scale).
+    nifty_spot_floor_pts: float = 0.0
 
 
 # The live preset "Sensex V4 / V5" lets each connection set its own day target (Vipin, 2026-10-19): stored
@@ -173,6 +190,12 @@ def params_for(strategy_version: Optional[str], day_target_pct: Optional[float] 
 
 
 def _preset_params(strategy_version: Optional[str]) -> ProposerParams:
+    if str(strategy_version or "") == STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD:
+        # V1's engine with the paper book's target_floor_only exits (labs proposer_nifty_tracker._params).
+        return replace(_preset_params(STRATEGY_VERSION_NIFTY_SCALPER_V1), daily_target_pct=V5_GUARD_DAY_TARGET_PCT,
+                       bank_regardless_of_book=True, spot_target_decisive_pts=math.inf,
+                       spot_target_neutral_pts=math.inf, loss_floor_pct=-math.inf, bar_exit="",
+                       early_adverse_pts=0.0, exit_on_print=False, nifty_spot_floor_pts=V5_GUARD_NIFTY_FLOOR_PTS)
     if str(strategy_version or "") == STRATEGY_VERSION_NIFTY_SCALPER_V4:
         # V3's rules plus the entry blocks, and the day banks whatever the book (no recovery mode).
         return replace(_preset_params(STRATEGY_VERSION_NIFTY_SCALPER_V1), bank_regardless_of_book=True)
@@ -220,7 +243,7 @@ def scaled_for_nifty(params: ProposerParams, ratio: float) -> ProposerParams:
                    spot_target_decisive_pts=params.spot_target_decisive_pts * ratio * 1.5,
                    spot_target_neutral_pts=params.spot_target_neutral_pts * ratio * 1.5,
                    spot_target_tolerance_pts=params.spot_target_tolerance_pts * ratio,
-                   spot_floor_pts=params.spot_floor_pts * ratio)
+                   spot_floor_pts=params.nifty_spot_floor_pts or params.spot_floor_pts * ratio)
 
 
 @dataclass(frozen=True)
@@ -430,7 +453,7 @@ class ProposerEngine:
             if move >= target - self.params.spot_target_tolerance_pts:
                 self.skip_cd_arm = False
                 return Signal("EXIT", cp, "spot_target")
-        new_side = self._gated_side(p)
+        new_side = self._gated_side(p) if self.params.exit_on_print else None
         if new_side and new_side != cp:
             self.skip_cd_arm = True
             if not self.params.reverse_after_flip:

@@ -39,6 +39,7 @@ from live import live_runner as lr
 from live import live_service as svc
 from live import proposer_sizing as sizing
 from live.engine import entry_blocks as eb
+from live.engine import vix_gate as vg
 from live.engine import oi_unwind_engine as oi
 from live.engine import proposer_engine as pe
 from live.engine import proposer_predictor as pp
@@ -92,7 +93,8 @@ PRINT_GAP_S = {PRINT_CLOCK_5MIN: PRINT_EVERY_MIN * 60.0, PRINT_CLOCK_3MIN: 180.0
 PRINTS_TABLE = {PRINT_CLOCK_5MIN: "live_proposer_prints", PRINT_CLOCK_3MIN: "live_proposer_prints_3min"}
 PRINT_CLOCK_BY_VERSION = {pe.STRATEGY_VERSION_NIFTY_SCALPER_V3: PRINT_CLOCK_3MIN,
                           pe.STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE: PRINT_CLOCK_3MIN,
-                          pe.STRATEGY_VERSION_NIFTY_SCALPER_V4: PRINT_CLOCK_3MIN}
+                          pe.STRATEGY_VERSION_NIFTY_SCALPER_V4: PRINT_CLOCK_3MIN,
+                          pe.STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD: PRINT_CLOCK_3MIN}
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -470,6 +472,18 @@ def entry_block(now: datetime, side: str, spot: float, cache: dict, bars_fn=None
     if candle is None:
         return "candle_unknown"
     return eb.REASON_CANDLE if eb.small_body(*candle) else None
+
+
+def guard_block(user_id: str, conn_id: str, trade_date: str, dry_run: bool, now: datetime, ctx: dict,
+                trades_fn=None) -> tuple[str | None, float | None]:
+    """Nifty Scalper V5 guard: (why a fresh ENTER is held, India VIX high) - live/engine/vix_gate.py. The one-loss stop
+    reads today's closed trades of this connection in this mode (net after charges); the VIX is today's highest complete
+    1-min close (unknown -> held)."""
+    today, _ = (trades_fn or _today_trades)(user_id, conn_id, trade_date, dry_run)
+    if vg.block_reason([t.get("net_pnl") for t in today], 0.0) == vg.REASON_ONE_LOSS:
+        return vg.REASON_ONE_LOSS, None
+    vix = ctx.setdefault("vix", vg.LiveVix()).high(now)
+    return vg.block_reason([], vix), vix
 
 
 def option_chain(day: date, profile: Instrument = SENSEX_I, next_expiry: bool = False) -> pd.DataFrame:
@@ -1125,6 +1139,13 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
             if why:
                 log.info("entry held (%s): print %s %s %s, NIFTY %.2f | conn=%s", why, snap.get("x5_asof"),
                          snap.get("x5"), sig.side, spot, conn_id)
+                sig = pe.Signal("HOLD", reason=why)
+        if sig.action == "ENTER" and not is_open and strategy in pe.GUARD_VERSIONS:
+            why, vix = guard_block(user_id, conn_id, trade_date, dry_run, now, ctx)
+            if why:
+                log.info("entry held (%s): print %s %s %s, NIFTY %.2f, India VIX high %s | conn=%s", why,
+                         snap.get("x5_asof"), snap.get("x5"), sig.side, spot,
+                         "unknown" if vix is None else f"{vix:.2f}", conn_id)
                 sig = pe.Signal("HOLD", reason=why)
         if sig.reason in ("against_the_day", "day_move_unknown"):
             log.info("entry held (%s): print %s %s, day move %s pts, needs %s with the trade", sig.reason,

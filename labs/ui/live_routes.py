@@ -569,6 +569,7 @@ STRATEGY_PRESETS = {
     "nifty_scalper_v3": ("proposer", "proposer_nifty_scalper_v3"),
     "nifty_scalper_v3_reverse": ("proposer", pe.STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE),
     "nifty_scalper_v4": ("proposer", "proposer_nifty_scalper_v4"),
+    "nifty_scalper_v5_guard": ("proposer", pe.STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD),
     # One index per connection (live/engine/oi_unwind_engine.py).
     "oi_unwind_nifty": ("proposer", pe.STRATEGY_VERSION_OI_UNWIND_NIFTY),
     "oi_unwind_sensex": ("proposer", pe.STRATEGY_VERSION_OI_UNWIND_SENSEX),
@@ -600,16 +601,19 @@ STRATEGY_LABELS = {
     "nifty_scalper_v3": "Nifty Scalper V3 (V1 with the predictor printing every 3 min; 1.5% day target)",
     "nifty_scalper_v3_reverse": "Nifty Scalper V3 Reverse (opposite option, original V3 1.5% day target and exits)",
     "nifty_scalper_v4": "Nifty Scalper V4 (V3 with no entry near a CPR level or after a doji / hammer candle; 1.5% day target)",
+    "nifty_scalper_v5_guard": ("Nifty Scalper V5 guard (V4 entries; out only at the 2.5% day target or 40 NIFTY points "
+                               "against; one loss a day; no entry once India VIX closes above 16)"),
     "oi_unwind_nifty": "OI Unwind NIFTY (5-min close through an unwinding wall; stop 30, next CPR; ATM next expiry)",
     "oi_unwind_sensex": "OI Unwind SENSEX (5-min close through an unwinding wall; stop 97.2, next CPR; ATM next expiry)",
 }
-NIFTY_SCALPER_PRESETS = ("nifty_scalper_v1", "nifty_scalper_v3", "nifty_scalper_v4")
+NIFTY_SCALPER_PRESETS = ("nifty_scalper_v1", "nifty_scalper_v3", "nifty_scalper_v4")   # day target editable
 
 
 # Presets offered on the configure page (Vipin, 2026-11-06: "it's pretty crowded"). Every other preset is archived:
 # its code, engine version and KNOWN_VERSIONS entry stay, an account already on it keeps it (shown and saveable), and
 # adding its key here brings it back.
 ACTIVE_PRESETS = ("nifty_omega", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45, "nifty_scalper_v4",
+                  "nifty_scalper_v5_guard",
                   "nifty_scalper_v3_reverse", "oi_unwind_nifty", "oi_unwind_sensex")
 
 

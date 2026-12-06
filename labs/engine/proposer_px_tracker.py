@@ -159,6 +159,10 @@ NIFTY_V4 = Book("proposer_nifty_v4", pe.STRATEGY_VERSION_V5, 180.0)
 # configure page (alphaIMB v4_tail_risk.py round 4; Vipin, 2026-11-05).
 NIFTY_V4_DT25 = Book("proposer_nifty_v4_dt25", pe.STRATEGY_VERSION_V5, 180.0)
 NIFTY_SCALPER_V5 = Book("proposer_nifty_scalper_v5", pe.STRATEGY_VERSION_V5, 180.0, target_floor_only=True)
+# Nifty Scalper V5 guard: V5 with three loss rules (GUARD_BOOKS) - one losing trade a day, a fixed 40-point NIFTY floor
+# and a sticky India VIX 16 gate. Paper only (Vipin, 2026-12-06; alphaIMB research/experiments/
+# 2026-12-04_scalper_v5_loss_stop, floor40_vix_check.py).
+NIFTY_SCALPER_V5_GUARD = Book("proposer_nifty_scalper_v5_guard", pe.STRATEGY_VERSION_V5, 180.0, target_floor_only=True)
 # Nifty Scalper V4 1.5% / 2.5% on a fixed clock: the V4 books with every print acted on exactly 30 s into its minute
 # (prints always on complete SENSEX data) and no new entry after the day's 2nd losing trade - the controllable set-up
 # recommended after the 9 Nov live/paper audit (alphaIMB det_test.py, fixed_report.py: the stop held the worst day
@@ -168,10 +172,12 @@ NIFTY_V4_FC = Book("proposer_nifty_v4_fc", pe.STRATEGY_VERSION_V5, 180.0, print_
 NIFTY_V4_DT25_FC = Book("proposer_nifty_v4_dt25_fc", pe.STRATEGY_VERSION_V5, 180.0, print_lag_s=FIXED_CLOCK_PRINT_S)
 NIFTY_BOOKS = frozenset({NIFTY_V5.key, NIFTY_V3.key, NIFTY_V3_PCLOCK.key, NIFTY_V3_REVERSE.key, NIFTY_V4.key,
                          NIFTY_V4_DT25.key,
-                         NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key})
-ENTRY_BLOCK_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key})
+                         NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key, NIFTY_SCALPER_V5_GUARD.key})
+ENTRY_BLOCK_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key,
+                               NIFTY_SCALPER_V5_GUARD.key})
 # Books whose day banks at the day target whatever the book (the live preset's bank_regardless_of_book).
-BANK_REGARDLESS_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key})
+BANK_REGARDLESS_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key,
+                                   NIFTY_SCALPER_V5_GUARD.key})
 # Books that take no new entry once the day has this many losing trades (ProposerParams.max_losses_per_day).
 MAX_LOSSES_PER_DAY = {NIFTY_V4_FC.key: 2, NIFTY_V4_DT25_FC.key: 2}
 # Books that take the live preset's early adverse exit: (first session, (points, seconds)) steps in date order, the
@@ -196,6 +202,20 @@ class IvHalf:
 
 
 IV_HALF_BOOKS = {V6_DT25_IVH.key: IvHalf()}
+
+
+@dataclass(frozen=True)
+class Guard:
+    """Loss rules on a NIFTY book (proposer_nifty_tracker): no new entry after the day's first trade that closes with a
+    net loss (after charges); a loss floor of `floor_pts` NIFTY points against the entry spot instead of the scaled
+    SENSEX floor; no new entry once the highest India VIX close of today's completed 1-min bars from 09:15 is above
+    `vix_max` (labs.engine.india_vix; no VIX data = no entry). An open trade always runs to its own exit."""
+    floor_pts: float = 40.0
+    one_loss_stop: bool = True
+    vix_max: float = 16.0
+
+
+GUARD_BOOKS = {NIFTY_SCALPER_V5_GUARD.key: Guard()}
 
 
 def atm_iv(near: pd.DataFrame, expiry, at: datetime, step: int = 100):
@@ -382,11 +402,13 @@ SETTINGS_FROM = {"proposer_v4": "2026-07-01", "proposer_v5": "2026-07-01", "prop
                  "proposer_nifty_v3_pclock": "2026-07-01", "proposer_nifty_v3_reverse": "2026-07-01",
                  "proposer_nifty_v4": "2026-07-01",
                  "proposer_nifty_v4_dt25": "2026-07-01", "proposer_nifty_v4_fc": "2026-07-01",
-                 "proposer_nifty_v4_dt25_fc": "2026-07-01", "proposer_nifty_scalper_v5": "2026-10-01"}
+                 "proposer_nifty_v4_dt25_fc": "2026-07-01", "proposer_nifty_scalper_v5": "2026-10-01",
+                 "proposer_nifty_scalper_v5_guard": "2026-10-01"}
 # Books whose day target differs from their live preset's.
 DAY_TARGET_PCT = {"proposer_v5_dt25": 0.025, "proposer_v6_dt25": 0.025, "proposer_v6_dt25_f125": 0.025, "proposer_v6_dt25_ivh": 0.025, "proposer_nifty_v5": 0.015, "proposer_nifty_v3": 0.015,
                   "proposer_nifty_v3_pclock": 0.015, "proposer_nifty_v3_reverse": 0.015, "proposer_nifty_v4": 0.015,
-                  "proposer_nifty_v4_dt25": 0.025, "proposer_nifty_v4_fc": 0.015, "proposer_nifty_v4_dt25_fc": 0.025, "proposer_nifty_scalper_v5": 0.025}
+                  "proposer_nifty_v4_dt25": 0.025, "proposer_nifty_v4_fc": 0.015, "proposer_nifty_v4_dt25_fc": 0.025, "proposer_nifty_scalper_v5": 0.025,
+                  "proposer_nifty_scalper_v5_guard": 0.025}
 # Books whose loss floor is in SENSEX points instead of a share of the premium. Checked on the same
 # simulated price path as every other exit, after the engine's own exits; the premium floor is
 # switched off (as in the research run: -99.9%).
@@ -437,7 +459,8 @@ DELTA_STRIKE_BOOKS = frozenset({"proposer_px", "proposer_v3", "proposer_v3_dt35"
                                 "proposer_v6_dt25_ivh", "proposer_nifty_v5",
                                 "proposer_nifty_v3", "proposer_nifty_v3_pclock", "proposer_nifty_v3_reverse",
                                 "proposer_nifty_v4",
-                                "proposer_nifty_v4_dt25", "proposer_nifty_v4_fc", "proposer_nifty_v4_dt25_fc", "proposer_nifty_scalper_v5"})
+                                "proposer_nifty_v4_dt25", "proposer_nifty_v4_fc", "proposer_nifty_v4_dt25_fc", "proposer_nifty_scalper_v5",
+                                "proposer_nifty_scalper_v5_guard"})
 
 
 def _entry_strike(day: str, near: pd.DataFrame, t: datetime, spot: float, side: str,
@@ -832,6 +855,13 @@ def _persist(conn: sqlite3.Connection, r: dict, book: Book = PX) -> None:
     if book.reverse:
         conn.execute(f"UPDATE {book.key}_daily SET shadow_gross_rs=? WHERE trade_date=?",
                      (r.get("shadow_gross_rs"), r["trade_date"]))
+    if book.key in GUARD_BOOKS:                        # the entries the guard held, and why
+        conn.execute(f"CREATE TABLE IF NOT EXISTS {book.key}_blocks (trade_date TEXT NOT NULL, seq INTEGER NOT NULL, "
+                     "ts TEXT NOT NULL, side TEXT, reason TEXT NOT NULL, vix REAL, PRIMARY KEY (trade_date, seq))")
+        conn.execute(f"DELETE FROM {book.key}_blocks WHERE trade_date=?", (r["trade_date"],))
+        conn.executemany(f"INSERT INTO {book.key}_blocks (trade_date,seq,ts,side,reason,vix) VALUES (?,?,?,?,?,?)",
+                         [(r["trade_date"], seq, b["ts"], b.get("side"), b["reason"], b.get("vix"))
+                          for seq, b in enumerate(r.get("guard_blocks") or [], start=1)])
     from labs.engine import tick_replay
     if book.key in tick_replay.TICK_BOOKS:             # how the day was replayed, for the tab's Replay column
         tick_replay.record(conn, book.key, r["trade_date"], r.get("replay") or tick_replay.ONE_MINUTE)

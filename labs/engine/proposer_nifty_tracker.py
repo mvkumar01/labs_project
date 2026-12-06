@@ -39,11 +39,13 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from config.labs_config import ARCHIVE_DIR, DATA_DIR, SHARED_ARCHIVE_DIR, SHARED_LIVE_DIR, UNDERLYINGS
+from labs.engine import india_vix
 from labs.engine import proposer_px_tracker as tr
 from labs.engine.charges import round_trip_charges
 from labs.engine.expiry_strangle_tracker import expiry_date_of
 from live.engine import entry_blocks
 from live.engine import proposer_strike as ps
+from live.engine import vix_gate
 from market_data.shared_store import load_options_frame
 
 pe = tr.pe
@@ -101,10 +103,27 @@ class _TargetFloorEngine(pe.ProposerEngine):
 
 def _params(day: str, book, ratio: float) -> "pe.ProposerParams":
     params = pe.scaled_for_nifty(tr.params_on(day, book), ratio)
+    guard = tr.GUARD_BOOKS.get(book.key)
+    if guard is not None:                                    # a fixed NIFTY floor instead of the scaled SENSEX one
+        params = replace(params, spot_floor_pts=float(guard.floor_pts))
     if book.target_floor_only:
         return replace(params, spot_target_decisive_pts=float('inf'), spot_target_neutral_pts=float('inf'),
                        loss_floor_pct=float('-inf'), bar_exit='', early_adverse_pts=0.0)
     return params
+
+
+def guard_block(guard, day: str, now: datetime, trades: list[dict]) -> tuple[str, float | None] | None:
+    """(reason, India VIX) when a Guard holds a fresh entry at `now`, else None. 'one_loss_stop': a closed trade today
+    lost money after charges. 'vix_gate': today's highest complete 1-min India VIX close is above guard.vix_max, or
+    the VIX is missing (VIX None)."""
+    nets = [x.get("net_rs") for x in trades if x.get("exit_ts")] if guard.one_loss_stop else []
+    if vix_gate.block_reason(nets, 0.0) == vix_gate.REASON_ONE_LOSS:      # (the rules: live/engine/vix_gate.py)
+        return vix_gate.REASON_ONE_LOSS, None
+    if guard.vix_max is None:
+        return None
+    vix = india_vix.sticky_high(day, now)
+    why = vix_gate.block_reason([], vix, guard.vix_max)
+    return (why, vix) if why else None
 
 
 def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = None, book=None,
@@ -169,6 +188,7 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
         by_min.setdefault(p["t"], []).append(p)
 
     blocks = book.key in tr.ENTRY_BLOCK_BOOKS
+    guard, held = tr.GUARD_BOOKS.get(book.key), []
     cpr = entry_blocks.previous_cpr(dday, nifty_bars) if blocks else None
     ratio = nbars[0][1] / sbars[0][1]
     engine = _TargetFloorEngine if book.target_floor_only else pe.ProposerEngine
@@ -285,6 +305,12 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
                 sig = eng.evaluate(now_, snap, pe.Position(), option_ltp=None, spot=spot, day_move=move)
                 if blocks and sig.action == "ENTER" and entry_blocks.block_reason(sig.side, spot, now_, cpr, nbars):
                     sig = pe.Signal("HOLD")
+                if guard is not None and sig.action == "ENTER" and now_.time() < tr.ENTRY_CUTOFF:
+                    why = guard_block(guard, day, now_, trades)
+                    if why:
+                        held.append({"ts": now_.isoformat(timespec="seconds"), "side": sig.side, "reason": why[0],
+                                     "vix": None if why[1] is None else round(why[1], 2)})
+                        sig = pe.Signal("HOLD")
                 if sig.action == "ENTER" and now_.time() < tr.ENTRY_CUTOFF:
                     typ = "CE" if sig.side == "CALL" else "PE"
                     seen = chain[chain["timestamp"] <= t]
@@ -371,6 +397,7 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
         "net_rs": round(sum(x["net_rs"] for x in closed), 2),
         "book_gross_before": round(book_before, 2),
         "through_ts": through.isoformat(timespec="minutes"), "trades": trades, **shadow,
+        **({"guard_blocks": held} if guard is not None else {}),
         "replay": ticks.summary() if ticks is not None else None,
         "prints": [{"minute": p["t"].strftime("%H:%M"), "sec": p["sec"], "x5": p["x5"],
                     "x5_conf": round(float(p["x5_conf"]), 4)} for p in prints],

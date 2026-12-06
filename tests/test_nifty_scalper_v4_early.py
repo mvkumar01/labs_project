@@ -23,7 +23,7 @@ T0 = datetime(2026, 11, 6, 9, 30, 0)
 def test_on_for_v4_at_1_5_and_2_5_percent(version, pct, on):
     p = pe.params_for(version, pct)
     assert (p.early_adverse_pts, p.early_adverse_secs) == ((35.0, 600.0) if on else (0.0, 0.0))
-    assert ex.PROPOSER_DECISION_ABI == "proposer-dt25-live-v19"
+    assert ex.PROPOSER_DECISION_ABI == "proposer-dt25-live-v20"
 
 
 @pytest.mark.parametrize("pct", [0.015, 0.025])

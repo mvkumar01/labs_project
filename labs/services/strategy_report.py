@@ -71,6 +71,7 @@ NIFTY_SCALPER_KEYS += ('proposer_nifty_v3_reverse',)
 NIFTY_SCALPER_KEYS += ('proposer_nifty_v4',)
 NIFTY_SCALPER_KEYS += ('proposer_nifty_v4_dt25',)
 NIFTY_SCALPER_KEYS += ('proposer_nifty_scalper_v5',)
+NIFTY_SCALPER_KEYS += ('proposer_nifty_scalper_v5_guard',)
 NIFTY_SCALPER_KEYS += ('proposer_nifty_v4_fc',)
 NIFTY_SCALPER_KEYS += ('proposer_nifty_v4_dt25_fc',)
 for _key in NIFTY_SCALPER_KEYS:
