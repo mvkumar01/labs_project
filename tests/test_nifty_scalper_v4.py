@@ -164,7 +164,9 @@ def _post(client, strategy, day_target="1.5"):                               # n
                                                 "strategy": strategy, "day_target": day_target})
 
 
-def test_configure_offers_v4_and_its_orders_need_a_v17_runner(client):       # noqa: F811
+def test_configure_offers_v4_and_its_orders_need_a_v17_runner(client, monkeypatch):       # noqa: F811
+    from labs.ui import live_routes
+    monkeypatch.setattr(live_routes, "ACTIVE_PRESETS", live_routes.ACTIVE_PRESETS + ("nifty_scalper_v4",))  # archived 2026-12-06
     _set_strategy("proposer", V3)
     svc.set_config(USER_ID, CONN_ID, "runner_decision_abi", ex.PROPOSER_DECISION_ABI)
     assert 'value="nifty_scalper_v4"' in client.get("/live/configure").get_data(as_text=True)

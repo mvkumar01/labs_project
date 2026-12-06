@@ -8,7 +8,7 @@ from live.engine import proposer_engine as pe
 from tests.test_configure_strategy import CONN_ID, CSRF_TOKEN, USER_ID, _set_strategy, _strategy_pair
 from tests.test_configure_strategy import client  # noqa: F401
 
-KEEP = {"gold_cci_v2", "crudem_combo_v1", "champion_v214e", "proposer_sensex_v45", "nifty_scalper_v4",
+KEEP = {"gold_cci_v2", "crudem_combo_v1", "champion_v214e", "proposer_sensex_v45",
         "oi_unwind_nifty", "oi_unwind_sensex", "nifty_scalper_v3_reverse", "nifty_omega",
         "nifty_scalper_v5_guard"}
 
@@ -32,9 +32,9 @@ def test_keep_list_and_archived_code_stays():
 
 def test_only_the_keep_list_is_offered(client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(lr, "ACTIVE_PRESETS", tuple(KEEP))
-    _set_strategy("proposer", pe.STRATEGY_VERSION_NIFTY_SCALPER_V4)
+    _set_strategy("proposer", pe.STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD)
     offered = {k for k in lr.STRATEGY_PRESETS if f'value="{k}"' in _select(client)}
-    assert offered == KEEP
+    assert offered == KEEP and "nifty_scalper_v4" not in offered          # V4 archived 2026-12-06
 
 
 def test_an_account_on_an_archived_preset_keeps_it(client, monkeypatch):  # noqa: F811

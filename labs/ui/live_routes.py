@@ -612,7 +612,8 @@ NIFTY_SCALPER_PRESETS = ("nifty_scalper_v1", "nifty_scalper_v3", "nifty_scalper_
 # Presets offered on the configure page (Vipin, 2026-11-06: "it's pretty crowded"). Every other preset is archived:
 # its code, engine version and KNOWN_VERSIONS entry stay, an account already on it keeps it (shown and saveable), and
 # adding its key here brings it back.
-ACTIVE_PRESETS = ("nifty_omega", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45, "nifty_scalper_v4",
+# Nifty Scalper V4 archived 2026-12-06 (Vipin: "disable only Nifty Scalper V4 live"; V5 guard replaces it).
+ACTIVE_PRESETS = ("nifty_omega", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45,
                   "nifty_scalper_v5_guard",
                   "nifty_scalper_v3_reverse", "oi_unwind_nifty", "oi_unwind_sensex")
 
