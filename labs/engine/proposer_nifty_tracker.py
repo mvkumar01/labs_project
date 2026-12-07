@@ -39,7 +39,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from config.labs_config import ARCHIVE_DIR, DATA_DIR, SHARED_ARCHIVE_DIR, SHARED_LIVE_DIR, UNDERLYINGS
-from labs.engine import india_vix
+from labs.engine import india_vix, kite_index
 from labs.engine import proposer_px_tracker as tr
 from labs.engine.charges import round_trip_charges
 from labs.engine.expiry_strangle_tracker import expiry_date_of
@@ -178,8 +178,9 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
     session_end = datetime.combine(dday, tr.EOD)
     final = through >= session_end - timedelta(minutes=1) or (now is None or now.date().isoformat() != day)
 
-    prior = tr._prior_closes(day)
-    open_ref = sbars[0][4] if sbars[0][0].time() == tr.SESSION_OPEN else None
+    official = book.key in tr.OFFICIAL_CLOSE_BOOKS
+    prior = tr._prior_closes(day, official)
+    open_ref = tr._open_ref(day, sbars, official, now)
     prints, regime = tr._prints(day, prior, [(b[0], b[4]) for b in sbars], open_ref, chains,
                                 min(through, session_end), gap_s=book.print_gap_s, forming=book.forming,
                                 print_lag_s=book.print_lag_s)
@@ -189,7 +190,8 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
 
     blocks = book.key in tr.ENTRY_BLOCK_BOOKS
     guard, held = tr.GUARD_BOOKS.get(book.key), []
-    cpr = entry_blocks.previous_cpr(dday, nifty_bars) if blocks else None
+    cpr_bars = (lambda d: kite_index.with_last_bar("NIFTY", d, nifty_bars(d))) if official else nifty_bars
+    cpr = entry_blocks.previous_cpr(dday, cpr_bars) if blocks else None
     ratio = nbars[0][1] / sbars[0][1]
     engine = _TargetFloorEngine if book.target_floor_only else pe.ProposerEngine
     eng = engine(_params(day, book, ratio))

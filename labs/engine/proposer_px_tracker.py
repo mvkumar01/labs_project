@@ -50,6 +50,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import pandas as pd
 
 from config.labs_config import ARCHIVE_DIR, DATA_DIR, SHARED_ARCHIVE_DIR, SHARED_LIVE_DIR, UNDERLYINGS
+from labs.engine import kite_index
 from labs.engine.charges import sensex_round_trip_charges
 from live.engine import entry_blocks
 from live.engine import proposer_engine as pe
@@ -175,6 +176,10 @@ NIFTY_BOOKS = frozenset({NIFTY_V5.key, NIFTY_V3.key, NIFTY_V3_PCLOCK.key, NIFTY_
                          NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key, NIFTY_SCALPER_V5_GUARD.key})
 ENTRY_BLOCK_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key,
                                NIFTY_SCALPER_V5_GUARD.key})
+# Books whose gap rule reads the broker's candles: the previous session's 15:29 close (the official close) and today's
+# 09:15 close, as Pramanaa's Nifty Scalper V5 and the live runner's open read them (kite_index). Their CPR block also
+# reads the previous NIFTY session through its 15:29 candle.
+OFFICIAL_CLOSE_BOOKS = frozenset({NIFTY_SCALPER_V5.key, NIFTY_SCALPER_V5_GUARD.key})
 # Books whose day banks at the day target whatever the book (the live preset's bank_regardless_of_book).
 BANK_REGARDLESS_BOOKS = frozenset({NIFTY_V4.key, NIFTY_V4_DT25.key, NIFTY_V4_FC.key, NIFTY_V4_DT25_FC.key, NIFTY_SCALPER_V5.key,
                                    NIFTY_SCALPER_V5_GUARD.key})
@@ -358,14 +363,27 @@ def spot_ohlc(day: str) -> list[tuple]:
     return []
 
 
-def _prior_closes(day: str) -> list[tuple]:
+def _prior_closes(day: str, official: bool = False) -> list[tuple]:
+    """The previous session's 1-min closes. `official`: ending at the broker's 15:29 candle, whose close is the
+    session's close (the collector's file stops at 15:28; kite_index)."""
     probe = date.fromisoformat(day)
     for _ in range(10):
         probe -= timedelta(days=1)
         bars = spot_ohlc(probe.isoformat()) if probe.weekday() < 5 else []
         if bars:
-            return [(b[0], b[4]) for b in bars]
+            out = [(b[0], b[4]) for b in bars]
+            return kite_index.with_last_bar(SYMBOL, probe.isoformat(), out) if official else out
     return []
+
+
+def _open_ref(day: str, bars: list, official: bool = False, now: datetime | None = None) -> float | None:
+    """The 09:15 candle's close for the gap rule: the collector's bar, or for `official` books the broker's candle
+    (as the live runner reads it), the collector's bar when the broker has none."""
+    if official:
+        b = kite_index.open_bar(SYMBOL, day, now)
+        if b is not None:
+            return b[4]
+    return bars[0][4] if bars and bars[0][0].time() == SESSION_OPEN else None
 
 
 def _session_frame(day: str) -> pd.DataFrame:
@@ -636,10 +654,11 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
     session_end = datetime.combine(date.fromisoformat(day), EOD)
     final = through >= session_end - timedelta(minutes=1) or (now is None or now.date().isoformat() != day)
 
-    prior = _prior_closes(day)
+    official = book.key in OFFICIAL_CLOSE_BOOKS
+    prior = _prior_closes(day, official)
     closes_today = [(b[0], b[4]) for b in bars]
     # the gap is read at the close of the 09:15 bar, as the live feed reads the broker's candle
-    open_ref = bars[0][4] if bars[0][0].time() == SESSION_OPEN else None
+    open_ref = _open_ref(day, bars, official, now)
     prints, regime = _prints(day, prior, closes_today, open_ref, chains, min(through, session_end),
                              gap_s=book.print_gap_s, forming=book.forming)
     by_min = {}
