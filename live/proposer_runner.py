@@ -83,6 +83,7 @@ SENSEX_KITE_TOKEN = 265
 OPEN_BAR = dtime(9, 15)        # the gap regime reads this candle's close
 OPEN_READY = dtime(9, 16, 10)  # ten seconds after it closes, so the broker serves it whole
 OPEN_VERIFY_UNTIL = dtime(9, 20)   # ask the broker for it until then, afterwards the collector's bar
+LAST_BAR = dtime(15, 29)     # the broker candle that closes at the official close (the collector ends at 15:28)
 OPEN_RETRY_S = 15
 # Strike choice: live/engine/proposer_strike.py (Sentinel's |delta| >= 0.60 rule, from 2026-10-16).
 SLOW_CYCLE_S = 5.0             # a cycle this long is logged with the time each step took
@@ -420,6 +421,23 @@ def entry_bar_index(bars: list[tuple[datetime, float]], entry_time_utc: str | No
     return next((i for i, b in enumerate(bars) if b[0] >= t), len(bars))
 
 
+def official_close(symbol: str, day: str, bars: list) -> list:
+    """A past session's collector bars ending at the broker's 15:29 candle - the official close - in place of the
+    collector's last bar (15:28). labs/engine/kite_index.py; unchanged when the broker cannot be reached."""
+    if not bars:
+        return bars
+    try:
+        from labs.engine import kite_index
+        return kite_index.with_last_bar(symbol, day, bars)
+    except Exception as e:
+        log.warning("%s %s 15:29 candle read failed: %s", symbol, day, type(e).__name__)
+        return bars
+
+
+def _closes_at_1529(bars: list) -> bool:
+    return bool(bars) and bars[-1][0].time() == LAST_BAR
+
+
 def nifty_bars(day: str) -> list[tuple]:
     """Collector NIFTY 1-min bars (t, o, h, l, c) - the paper book's source."""
     from labs.engine.proposer_nifty_tracker import nifty_bars as read
@@ -448,11 +466,13 @@ def entry_block(now: datetime, side: str, spot: float, cache: dict, bars_fn=None
     session's collector bars (none found: that block passes). The candle is the one that finished at the start of
     this minute, from the collector's file as the paper book reads it, else the broker's own candle; when neither
     has it yet the entry is held ("candle_unknown") rather than judged on an older candle."""
+    official = bars_fn is None                   # the real collector files: the previous session ends at 15:29
     bars_fn, candle_fn = bars_fn or nifty_bars, candle_fn or broker_candle
     day = now.date()
     cpr = cache.get(day)
     if cpr is None:
-        cpr = eb.previous_cpr(day, bars_fn)
+        cpr_bars = (lambda d: official_close("NIFTY", d, bars_fn(d))) if official else bars_fn
+        cpr = eb.previous_cpr(day, cpr_bars)
         if cpr:
             cache.clear()
             cache[day] = cpr
@@ -626,8 +646,13 @@ class PredictorFeed:
 
     def __init__(self, bars_fn=spot_bars, chain_fn=option_chain, store=None,
                  store_regime=save_regime, lookup_regime=get_regime, open_fn=broker_open_candle,
-                 clock: str = PRINT_CLOCK_5MIN):
+                 clock: str = PRINT_CLOCK_5MIN, close_fn=None):
         self.clock = clock
+        # the previous session's last close is the broker's 15:29 candle (official_close) when the bars are the
+        # collector's own files; injected bars (tests) are taken as they are unless close_fn is given
+        self.close_fn = close_fn if close_fn is not None else (
+            (lambda d, bars: official_close(UNDERLYING, d.isoformat(), bars)) if bars_fn is spot_bars else None)
+        self.prior_day: date | None = None
         self.table = PRINTS_TABLE[clock]
         store = store or (lambda p: save_print(p, table=self.table))
         self.bars_fn, self.chain_fn, self.store = bars_fn, chain_fn, store
@@ -643,11 +668,12 @@ class PredictorFeed:
     def _new_day(self, day: date) -> None:
         self.day, self.regime, self.latest, self.next_due = day, None, {}, None
         self.open_ref = None
-        self.prior = []
+        self.prior, self.prior_day = [], None
         for back in range(1, 11):
-            bars = self.bars_fn(day - timedelta(days=back))
+            d = day - timedelta(days=back)
+            bars = self.bars_fn(d)
             if bars:
-                self.prior = bars
+                self.prior, self.prior_day = (self.close_fn(d, bars) if self.close_fn else bars), d
                 break
         for row in prints_today(day.isoformat(), table=self.table):
             self.latest = {"regime": row["regime"], "x5": row["x5"], "x5_conf": row["x5_conf"],
@@ -729,9 +755,13 @@ class PredictorFeed:
         else:
             ref = next((c for t, c in today if t.time() == OPEN_BAR), None)
             src = "collector 09:15 bar" if ref else "no 09:15 candle"
+        if self.close_fn and self.prior_day and not _closes_at_1529(self.prior):
+            self.prior = self.close_fn(self.prior_day, self.prior)      # the broker was down at the day roll
         prev_close = self.prior[-1][1] if self.prior else None
+        prev_src = "15:29 broker close" if _closes_at_1529(self.prior) else (
+            f"collector {self.prior[-1][0].time()} bar" if self.prior else "none")
         gap = pp.regime_from_gap(prev_close, ref)
-        trigger = f"09:15 close {ref} ({src}) vs prev close {prev_close}"
+        trigger = f"09:15 close {ref} ({src}) vs prev close {prev_close} ({self.prior_day}, {prev_src})"
         self.store_regime(day, "gap_rule", {
             "regime": gap.label, "p_bull": gap.p_bull, "p_bear": gap.p_bear, "p_chop": gap.p_chop,
             "confidence": gap.confidence, "trigger": trigger, "open_ref": ref})

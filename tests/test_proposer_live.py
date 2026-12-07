@@ -504,7 +504,8 @@ def test_gap_regime_reads_the_close_of_the_brokers_0915_candle_not_its_open(db, 
     assert feed.step(datetime(2026, 10, 8, 9, 25, 3))["regime"] == "bearish"
     row = pr.get_regime("2026-10-08", "gap_rule")
     assert row["regime"] == "bearish" and pp.regime_from_gap(72648.4, candle["open"]).label == "neutral"
-    assert "09:15 close 72414.37 (broker 09:15 candle, open 72668.0) vs prev close 72648.4" == row["trigger"]
+    assert ("09:15 close 72414.37 (broker 09:15 candle, open 72668.0) vs prev close 72648.4 "
+            "(2026-10-07, collector 15:19:00 bar)") == row["trigger"]
 
     # decided once a day: a restart reads the morning's decision back and does not ask again
     asked = []
