@@ -3,7 +3,9 @@ Flask blueprint (PythonAnywhere / Labs)."""
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -73,39 +75,6 @@ def _resolve_symbols(spec: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _check_symbols(symbols: list[str], spec: dict) -> list[str]:
-    """Load each symbol once up front (the data is cached for the runs). A symbol Yahoo does not know is usually a
-    typo: replace it with the closest known one and say so, or stop with a clear message."""
-    interval = spec.get("interval", "1d") if spec.get("intent") != "analyze" else "1d"
-    out: list[str] = []
-    for sym in symbols:
-        try:
-            data.get_history(sym, interval)
-            out.append(sym)
-            continue
-        except data.SymbolNotFound:
-            pass
-        guess = data.suggest_symbol(sym)
-        if guess:
-            try:
-                data.get_history(guess[0], interval)
-            except data.SymbolNotFound:
-                guess = None
-        if guess:
-            out.append(guess[0])
-            spec.setdefault("notes", []).append(f"'{sym}' was not found on Yahoo Finance, so it was read as "
-                                                f"{guess[0]} ({guess[1]}).")
-        elif len(symbols) == 1:
-            raise ServiceError(422, f"Couldn't find '{sym}' on Yahoo Finance. Check the spelling or use the exact "
-                                    f"ticker, e.g. NVDA, RELIANCE.NS, ^NSEI (Nifty 50) or GC=F (gold).")
-        else:
-            spec.setdefault("notes", []).append(f"'{sym}' was not found on Yahoo Finance and was left out.")
-    out = list(dict.fromkeys(out))
-    if not out:
-        raise ServiceError(422, "None of those symbols were found on Yahoo Finance. Check the spelling.")
-    return out
-
-
 def _cfg(spec: dict) -> engine.BacktestConfig:
     c = spec.get("config") or {}
     allowed = engine.BacktestConfig.__dataclass_fields__.keys()
@@ -132,61 +101,74 @@ def _compact(r: dict) -> dict:
     return keep
 
 
-def _deflate(results: list[dict], spec: dict) -> None:
-    """Several strategies on one market: the top one is partly luck. Re-score each result's Sharpe confidence as
-    the best of the strategies tried on that market (deflated Sharpe ratio) and redo its verdict."""
-    by_symbol: dict[str, list[dict]] = {}
-    for r in results:
-        by_symbol.setdefault(r["symbol"], []).append(r)
-    for sym, rs in by_symbol.items():
-        if len(rs) < 2:
-            continue
-        sharpes = [x["metrics"].get("sharpe") or 0.0 for x in rs]
-        for x in rs:
-            v = x.get("validation") or {}
-            st = v.get("sr_stats")
-            years = x["metrics"].get("years") or 1.0
-            ppy = (st["T"] / years) if st else 252.0
-            v["confidence"] = validation.sharpe_confidence(st, len(rs), sharpes, ppy)
-            x["verdict"] = engine.strategy_verdict(x)
-        spec.setdefault("notes", []).append(
-            f"{len(rs)} strategies were tried on {sym}: the 'likely real' figures allow for picking the best of {len(rs)}.")
+def _apply_trial_context(result: dict, context: dict) -> None:
+    val = result["validation"]
+    stats = val.get("sr_stats")
+    years = result["metrics"].get("years") or 1.0
+    ppy = stats["T"] / years if stats else 252.0
+    val["trial_context"] = context
+    val["confidence"] = validation.sharpe_confidence(stats, context["trials"], context["sharpes"], ppy)
+    result["verdict"] = engine.strategy_verdict(result)
 
 
-def intraday_query(prompt: str, t0: float) -> dict:
+def _deflate(results: list[dict], spec: dict, attempted: int) -> None:
+    """Apply the comparison's selection hurdle across all strategy and market rows."""
+    sharpes = [r["metrics"]["sharpe"] for r in results if r["metrics"].get("sharpe") is not None]
+    context = {"trials": attempted, "completed": len(results), "sharpes": sharpes}
+    for result in results:
+        _apply_trial_context(result, context)
+        result["detail_context"] = {
+            "symbol": result["symbol"], "strategy": result["strategy"], "params": result["params"],
+            "start": spec.get("start"), "end": result["period"]["end"], "interval": result["interval"],
+            "config": result["config"], "data_fingerprint": result["data_fingerprint"], "trial_context": context,
+            "requested_end": spec.get("end"),
+        }
+    spec.setdefault("notes", []).append(
+        f"Sharpe confidence accounts for selection across {attempted} strategy and market trials "
+        f"({len(results)} completed).")
+
+
+def intraday_query(prompt: str, t0: float, spec: dict) -> dict:
     """NIFTY / BANKNIFTY / SENSEX intraday rule on one-minute bars."""
     from .intraday import rules as irules, run as irun, store as istore
-    rule, notes = irules.parse(prompt)
-    import re as _re
-    date_text = _re.sub(r"(?i)(?:previous|prior|last|yesterday'?s?)\s+(?:trading\s+)?(?:day|session)'?s?\s*(?:high|low|close|range)?|"
-                        r"yesterday'?s?\s+(?:high|low|close)", " ", prompt)
-    start, end = parser._dates(date_text, "1d", notes)
+    rule = irules.Rule.from_dict(spec["rule"])
     try:
-        result = irun.run(rule, start, end)
+        result = irun.run(rule, spec["start"], spec["end"])
     except istore.StoreUnavailable as e:
         raise ServiceError(503, f"Intraday history is not available yet: {e}")
     except ValueError as e:
         raise ServiceError(422, str(e))
-    spec = {"intent": "backtest", "evaluate": False, "symbols": [rule.symbol],
-            "strategies": [{"key": "intraday_rule", "params": rule.to_dict()}], "start": start, "end": end,
-            "interval": "1m", "config": {}, "notes": notes, "parser": "rules", "rule": rule.to_dict()}
+    commentary = None
+    if result.get("verdict", {}).get("label") != "Insufficient evidence":
+        commentary = llm.commentary(prompt, {"results": [_compact(result)]})
     response = {"prompt": prompt, "spec": spec, "intent": "backtest", "results": [result], "errors": [],
-                "commentary": llm.commentary(prompt, {"results": [_compact(result)]})}
+                "commentary": commentary}
     response["elapsed"] = round(time.time() - t0, 2)
     log.info("intraday query '%s' -> %s in %.2fs", prompt[:80], rule.to_dict(), response["elapsed"])
     return response
 
 
-def query(prompt: str) -> dict:
-    prompt = (prompt or "").strip()
+def prepare(prompt: str) -> dict:
+    prompt = prompt.strip() if isinstance(prompt, str) else ""
     if not prompt:
         raise ServiceError(400, "Type a request first.")
     if len(prompt) > 600:
         raise ServiceError(400, "That request is too long. Keep it under 600 characters.")
-    t0 = time.time()
     from .intraday import rules as irules
     if irules.is_intraday(prompt):
-        return intraday_query(prompt, t0)
+        try:
+            rule, notes = irules.parse(prompt)
+            date_text = re.sub(r"(?i)(?:previous|prior|last|yesterday'?s?)\s+(?:trading\s+)?(?:day|session)'?s?\s*"
+                               r"(?:high|low|close|range)?|yesterday'?s?\s+(?:high|low|close)", " ", prompt)
+            start, end = parser._dates(date_text, "1d", notes)
+            if start and end and start > end:
+                raise ValueError("The start date must be on or before the end date.")
+        except ValueError as exc:
+            raise ServiceError(422, str(exc)) from exc
+        return {"intent": "backtest", "evaluate": False, "symbols": [rule.symbol],
+                "strategies": [{"key": "intraday_rule", "params": rule.to_dict()}], "start": start, "end": end,
+                "interval": "1m", "config": {"capital": rule.capital}, "notes": notes, "parser": "rules",
+                "rule": rule.to_dict()}
     spec = llm.parse(prompt) or parser.parse(prompt)
     if spec.get("parser") == "claude":
         rb = parser.parse(prompt)  # fill gaps Claude may have left
@@ -198,7 +180,26 @@ def query(prompt: str) -> dict:
     if not symbols:
         raise ServiceError(422, "I couldn't tell which instrument you mean. Try a ticker like AAPL, RELIANCE.NS, "
                                 "GC=F (gold), EURUSD or ^NSEI (Nifty 50).")
-    spec["symbols"] = symbols = _check_symbols(symbols, spec)
+    spec["symbols"] = symbols
+    if spec.get("intent") != "analyze":
+        strategies = spec.get("strategies") or []
+        if not strategies or any(st["key"] not in STRATEGIES for st in strategies):
+            raise ServiceError(422, "Choose a supported strategy from the library.")
+        for st in strategies:
+            st["params"] = engine.strategy_parameters(st["key"], st.get("params"))
+        _cfg(spec)
+        if spec.get("config", {}).get("allow_short"):
+            spec.setdefault("notes", []).append("Indian cash-share backtests disable overnight short selling.")
+    return spec
+
+
+def query(prompt: str, spec: dict | None = None) -> dict:
+    t0 = time.time()
+    if spec is None:
+        spec = prepare(prompt)
+    if "rule" in spec:
+        return intraday_query(prompt, t0, spec)
+    symbols = spec["symbols"]
     intent = spec.get("intent", "backtest")
     cfg = _cfg(spec)
     if cfg.stop_loss_pct or cfg.trailing_stop_pct or cfg.take_profit_pct:
@@ -217,7 +218,7 @@ def query(prompt: str) -> dict:
             response["errors"] = errors
             response["commentary"] = llm.commentary(prompt, {"analyses": [_compact(r) for r in results]})
         else:
-            strats = spec.get("strategies") or [{"key": "sma_cross", "params": {}}]
+            strats = spec["strategies"]
             all_jobs = [(s, st) for s in symbols for st in strats]
             jobs = all_jobs[:MAX_JOBS]
             if len(all_jobs) > len(jobs):
@@ -235,8 +236,9 @@ def query(prompt: str) -> dict:
             if not results:
                 raise ValueError("; ".join(errors) or "No results")
             if not single:
-                _deflate(results, spec)
-                results.sort(key=lambda r: (r["metrics"].get("sharpe") or -99), reverse=True)
+                _deflate(results, spec, len(jobs))
+                results.sort(key=lambda r: r["metrics"]["sharpe"] if r["metrics"].get("sharpe") is not None else -math.inf,
+                             reverse=True)
                 one_symbol = len({r["symbol"] for r in results}) == 1
                 for i, r in enumerate(results):
                     # The comparison view only draws equity curves (drilling into a row refetches
@@ -259,8 +261,10 @@ def query(prompt: str) -> dict:
     return response
 
 
-def detail(req: dict) -> dict:
+def detail(req: dict, *, verified_context: dict | None = None) -> dict:
     """Full single backtest (used when drilling into a row of a comparison)."""
+    if verified_context is not None:
+        req = verified_context
     sym, strat = (req.get("symbol") or "").strip(), req.get("strategy")
     if not sym or strat not in STRATEGIES:
         raise ServiceError(400, "symbol and a valid strategy are required.")
@@ -270,7 +274,14 @@ def detail(req: dict) -> dict:
                                 req.get("interval") or "1d", cfg)
     except ValueError as e:
         raise ServiceError(422, str(e))
+    notes = []
+    if verified_context is not None:
+        if req["data_fingerprint"] != r["data_fingerprint"]:
+            raise ServiceError(409, "The comparison used a different data snapshot. Run the comparison again to open a matching detail.")
+        _apply_trial_context(r, req["trial_context"])
+        notes.append(f"Sharpe confidence retains the original comparison's {req['trial_context']['trials']} trials "
+                     f"({req['trial_context']['completed']} completed).")
     return {"intent": "backtest", "results": [r], "spec": {
         "symbols": [sym], "strategies": [{"key": strat, "params": req.get("params") or {}}],
-        "start": req.get("start"), "end": req.get("end"), "interval": req.get("interval") or "1d",
-        "config": req.get("config") or {}, "notes": [], "parser": "direct"}}
+        "start": req.get("start"), "end": req.get("requested_end", req.get("end")), "interval": req.get("interval") or "1d",
+        "config": req.get("config") or {}, "notes": notes, "parser": "direct"}}

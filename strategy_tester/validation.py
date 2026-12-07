@@ -24,18 +24,27 @@ EULER_GAMMA = 0.5772156649
 
 
 # ----------------------------------------------------------------------------------------------------- helpers
-def _sharpe(eq: pd.Series, ppy: float) -> float:
-    r = eq.pct_change().dropna()
-    return float(r.mean() / r.std() * math.sqrt(ppy)) if len(r) > 5 and r.std() > 0 else 0.0
+def equity_returns(equity: pd.Series, capital: float) -> pd.Series:
+    previous = equity.shift(1, fill_value=capital)
+    return (equity / previous.where(previous > 0) - 1).dropna()
 
 
-def _cagr(eq: pd.Series) -> float | None:
-    yrs = max((eq.index[-1] - eq.index[0]).days / 365.25, 1 / 365.25)
-    return float(((eq.iloc[-1] / eq.iloc[0]) ** (1 / yrs) - 1) * 100) if eq.iloc[0] > 0 and eq.iloc[-1] > 0 else None
-
-
-def _max_dd(eq: pd.Series) -> float:
-    return float((eq / eq.cummax() - 1).min() * 100)
+def trade_evidence(trades: list[dict]) -> dict:
+    closed = [trade for trade in trades if not trade.get("open")]
+    wins = [trade["pnl"] for trade in closed if trade["pnl"] > 0]
+    monthly = {}
+    for trade in closed:
+        month = pd.Timestamp(trade["exit_time"]).strftime("%Y-%m")
+        monthly[month] = monthly.get(month, 0.0) + trade["pnl"]
+    winning_months = [pnl for pnl in monthly.values() if pnl > 0]
+    best_month = max(monthly, key=monthly.get) if winning_months else None
+    return {
+        "completed_trades": len(closed),
+        "trade_days": len({pd.Timestamp(trade["entry_time"]).date() for trade in closed}),
+        "best_trade_share_pct": 100 * max(wins) / sum(wins) if wins else None,
+        "best_month_share_pct": 100 * max(winning_months) / sum(winning_months) if winning_months else None,
+        "best_month": best_month,
+    }
 
 
 def _grid(strat, p: dict) -> list[dict]:
@@ -84,6 +93,11 @@ def walk_forward(df: pd.DataFrame, strat, p: dict, start_i: int, cfg, ppy: float
         return None
     grid = _grid(strat, p)
     targets = [strat.fn(df, q, cfg.allow_short) for q in grid]
+    from .engine import equity_sharpe, perf_metrics
+
+    def metrics(eq):
+        return perf_metrics(eq, cfg.capital, ppy=ppy)
+
     folds, pieces, chosen = [], [], []
     a = start_i
     while a + train + test <= len(df):
@@ -91,16 +105,21 @@ def walk_forward(df: pd.DataFrame, strat, p: dict, start_i: int, cfg, ppy: float
         best_k, best_sh = 0, -1e9
         for k, tgt in enumerate(targets):
             eq = simulate(df.iloc[:b], tgt.iloc[:b], a, cfg).equity
-            sh = _sharpe(eq, ppy)
+            sh = equity_sharpe(equity_returns(eq, cfg.capital), ppy)
             if sh > best_sh:
                 best_k, best_sh = k, sh
-        eq_test = simulate(df.iloc[:c], targets[best_k].iloc[:c], b, cfg).equity
-        bh = df["Close"].iloc[b:c] / df["Open"].iloc[b]
+        test_run = simulate(df.iloc[:c], targets[best_k].iloc[:c], b, cfg)
+        eq_test = test_run.equity
+        test_evidence = trade_evidence(test_run.trades)
+        oos_metrics = metrics(eq_test)
+        bh = cfg.capital * df["Close"].iloc[b:c] / df["Open"].iloc[b]
+        benchmark_metrics = metrics(bh)
         folds.append({"train_start": df.index[a].strftime("%Y-%m-%d"), "test_start": df.index[b].strftime("%Y-%m-%d"),
                       "test_end": df.index[c - 1].strftime("%Y-%m-%d"), "params": grid[best_k],
-                      "train_sharpe": round(best_sh, 2), "test_sharpe": round(_sharpe(eq_test, ppy), 2),
-                      "test_return": round(float(eq_test.iloc[-1] / cfg.capital - 1) * 100, 2),
-                      "bh_return": round(float(bh.iloc[-1] - 1) * 100, 2)})
+                      "train_sharpe": round(best_sh, 2), "test_sharpe": round(oos_metrics["sharpe"], 2),
+                      "test_trades": test_evidence["completed_trades"], "test_trade_days": test_evidence["trade_days"],
+                      "test_return": oos_metrics["total_return"],
+                      "bh_return": benchmark_metrics["total_return"]})
         pieces.append(eq_test / cfg.capital)
         chosen.append(tuple(sorted(grid[best_k].items())))
         a += test
@@ -109,18 +128,20 @@ def walk_forward(df: pd.DataFrame, strat, p: dict, start_i: int, cfg, ppy: float
     # chain the unseen windows into one curve
     curve, level = [], 1.0
     for piece in pieces:
-        curve.append(piece * level)
-        level = float(piece.iloc[-1] * level)
+        if level <= 0:
+            curve.append(pd.Series(level, index=piece.index))
+        else:
+            curve.append(piece * level)
+            level = float(piece.iloc[-1] * level)
     oos = pd.concat(curve) * cfg.capital
-    first_b = int(df.index.searchsorted(pd.Timestamp(folds[0]["test_start"])))
+    first_b = start_i + train
     bh = cfg.capital * df["Close"].iloc[first_b:first_b + len(oos)] / df["Open"].iloc[first_b]
     stable = max(chosen.count(x) for x in set(chosen)) / len(chosen)
     return {
         "folds": folds, "train_bars": train, "test_bars": test,
-        "oos": {"sharpe": round(_sharpe(oos, ppy), 2), "cagr": _cagr(oos), "max_drawdown": round(_max_dd(oos), 2),
-                "total_return": round(float(oos.iloc[-1] / cfg.capital - 1) * 100, 2),
+        "oos": {**metrics(oos),
                 "start": oos.index[0].strftime("%Y-%m-%d"), "end": oos.index[-1].strftime("%Y-%m-%d")},
-        "oos_benchmark": {"sharpe": round(_sharpe(bh, ppy), 2), "cagr": _cagr(bh)},
+        "oos_benchmark": metrics(bh),
         "folds_positive": sum(1 for f in folds if f["test_return"] > 0),
         "folds_beat_bh": sum(1 for f in folds if f["test_return"] > f["bh_return"]),
         "param_stability": round(stable * 100, 1),
@@ -229,7 +250,7 @@ def sr_stats(equity: pd.Series | None, returns: np.ndarray | None = None) -> dic
     """Per-bar Sharpe, skew, kurtosis and length: what the probabilistic Sharpe needs (from an equity curve, or from
     per-period returns / P&L given directly)."""
     r = np.asarray(returns, float) if returns is not None else equity.pct_change().dropna().to_numpy(float)
-    if len(r) < 30 or r.std() == 0:
+    if len(r) < 30 or not np.isfinite(r).all() or r.std() == 0:
         return None
     z = (r - r.mean()) / r.std(ddof=1)
     return {"sr": float(r.mean() / r.std(ddof=1)), "skew": float((z ** 3).mean()), "kurt": float((z ** 4).mean()),
@@ -254,7 +275,7 @@ def sharpe_confidence(stats: dict | None, n_trials: int = 1, trial_sharpes: list
         sr0 = math.sqrt(v) * ((1 - EULER_GAMMA) * _N.inv_cdf(1 - 1 / n_trials)
                               + EULER_GAMMA * _N.inv_cdf(1 - 1 / (n_trials * math.e)))
     denom = 1 - stats["skew"] * sr + (stats["kurt"] - 1) / 4 * sr ** 2
-    if denom <= 0:
+    if not math.isfinite(denom) or denom <= 0:
         return None
     prob = _N.cdf((sr - sr0) * math.sqrt(T - 1) / math.sqrt(denom))
     return {"probability": float(prob * 100), "trials": int(n_trials), "hurdle_sharpe": float(sr0 * math.sqrt(ppy))}

@@ -18,9 +18,10 @@ import time
 from collections import deque
 from pathlib import Path
 
-from flask import Blueprint, Response, json, jsonify, render_template, request
+from flask import Blueprint, Response, current_app, json, jsonify, render_template, request
+from itsdangerous import BadData, URLSafeTimedSerializer
 
-from . import service
+from . import result_archive, service
 
 log = logging.getLogger("strategy-tester")
 BASE = "/labs/strategy-tester"
@@ -43,7 +44,23 @@ def _clean(o):
 
 
 def _json(payload, status: int = 200) -> Response:
-    return Response(json.dumps(_clean(payload), default=str), status=status, mimetype="application/json")
+    payload = _clean(payload)
+    if status == 200 and isinstance(payload, dict) and payload.get("results") and request.method == "POST":
+        try:
+            payload["run"] = result_archive.save(payload)
+        except (OSError, ValueError, result_archive.sqlite3.Error):
+            log.exception("Could not archive completed assessment")
+            payload["archive_unavailable"] = True
+    return Response(json.dumps(payload, default=str), status=status, mimetype="application/json")
+
+
+@bp.get("/api/runs/<run_id>")
+def saved_result(run_id):
+    raw = result_archive.read(run_id) if len(run_id) == 32 else None
+    if raw is None:
+        return _json({"detail": "This result link is unavailable."}, 404)
+    return Response(raw, mimetype="application/json", headers={"Cache-Control": "private, no-store",
+                    "X-Robots-Tag": "noindex"})
 
 
 # Per-visitor limit on the endpoints that download data and run backtests (the page is public, PA web workers are
@@ -79,9 +96,9 @@ def _guard(fn, *args):
         return _json(fn(*args))
     except service.ServiceError as e:
         return _json({"detail": e.message}, e.status)
-    except Exception as e:  # never surface a raw 500 page to the UI
+    except Exception:  # never surface a raw 500 page to the UI
         log.exception("strategy tester request failed")
-        return _json({"detail": f"Something went wrong: {e}"}, 500)
+        return _json({"detail": "The backtest could not complete. Try again or shorten the date range."}, 500)
 
 
 @bp.get("/api/status")
@@ -99,14 +116,67 @@ def api_query():
     if _rate_limited():
         return _json({"detail": "Too many requests - wait a few minutes and try again."}, 429)
     body = request.get_json(silent=True) or {}
-    return _guard(service.query, body.get("prompt", ""))
+    if not isinstance(body, dict):
+        return _json({"detail": "Expected a JSON object."}, 400)
+    if body.get("preview") is True:
+        return _guard(_preview, body.get("prompt", ""))
+    if "confirmation" in body:
+        return _guard(_confirmed_query, body["confirmation"])
+    return _guard(_query_with_detail_links, body.get("prompt", ""))
+
+
+def _preview_signer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="strategy-tester-preview-v1")
+
+
+def _preview(prompt: str) -> dict:
+    spec = service.prepare(prompt)
+    confirmation = _preview_signer().dumps({"prompt": prompt, "spec": spec})
+    return {"intent": "preview", "spec": spec, "confirmation": confirmation}
+
+
+def _confirmed_query(confirmation: str) -> dict:
+    try:
+        if not isinstance(confirmation, str) or len(confirmation) > 15_000:
+            raise BadData("Invalid confirmation")
+        approved = _preview_signer().loads(confirmation, max_age=900)
+    except BadData as exc:
+        raise service.ServiceError(409, "This preview expired. Submit the prompt to review it again.") from exc
+    return _query_with_detail_links(approved["prompt"], approved["spec"])
+
+
+def _detail_signer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="strategy-tester-comparison-v1")
+
+
+def _query_with_detail_links(prompt: str, spec: dict | None = None) -> dict:
+    result = service.query(prompt, spec) if spec is not None else service.query(prompt)
+    if result.get("intent") == "compare":
+        for row in result["results"]:
+            row["detail_token"] = _detail_signer().dumps(row.pop("detail_context"))
+    return result
+
+
+def _backtest_detail(body: dict) -> dict:
+    if not isinstance(body, dict):
+        raise service.ServiceError(400, "Expected a JSON object.")
+    if "detail_token" not in body:
+        return service.detail(body)
+    try:
+        token = body["detail_token"]
+        if not isinstance(token, str) or len(token) > 15_000:
+            raise BadData("Invalid detail token")
+        context = _detail_signer().loads(token)
+    except BadData as exc:
+        raise service.ServiceError(409, "This comparison link is invalid. Run the comparison again.") from exc
+    return service.detail({}, verified_context=context)
 
 
 @bp.post("/api/backtest")
 def api_backtest():
     if _rate_limited():
         return _json({"detail": "Too many requests - wait a few minutes and try again."}, 429)
-    return _guard(service.detail, request.get_json(silent=True) or {})
+    return _guard(_backtest_detail, request.get_json(silent=True) or {})
 
 
 def _asset_version() -> int:

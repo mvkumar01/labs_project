@@ -1,6 +1,7 @@
 """Event-driven bar backtester + performance analytics."""
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass, field, asdict
 
@@ -123,7 +124,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, start_i: int, cfg: BacktestCon
         if desired != direction:
             if direction != 0:
                 close_position(i, o[i], "Signal")
-            if desired != 0:
+            if desired != 0 and cash > 0:
                 open_position(i, desired, o[i])
         # 2) intrabar risk exits
         if direction != 0 and (sl or tp or tr):
@@ -155,6 +156,8 @@ def simulate(df: pd.DataFrame, target: pd.Series, start_i: int, cfg: BacktestCon
             if exit_px is not None:
                 lock = direction
                 close_position(i, exit_px, reason)
+        if direction != 0 and cash + units * c[i] <= 0:
+            close_position(i, c[i], "Capital exhausted")
         equity[k] = cash + units * c[i]
         posarr[k] = direction
 
@@ -175,8 +178,13 @@ def periods_per_year(index: pd.DatetimeIndex) -> float:
     return max(len(index) / _years(index), 1.0)
 
 
-def drawdown(equity: pd.Series) -> pd.Series:
-    return equity / equity.cummax() - 1
+def drawdown(equity: pd.Series, capital: float) -> pd.Series:
+    return equity / equity.cummax().clip(lower=capital) - 1
+
+
+def data_fingerprint(frame: pd.DataFrame) -> str:
+    values = pd.util.hash_pandas_object(frame, index=True).to_numpy(dtype="<u8")
+    return hashlib.sha256(values.tobytes()).hexdigest()
 
 
 def _safe(x):
@@ -189,20 +197,25 @@ def _safe(x):
     return x
 
 
+def equity_sharpe(returns: pd.Series, ppy: float) -> float:
+    std = returns.std()
+    return float(returns.mean() / std * math.sqrt(ppy)) if std > 0 else 0.0
+
+
 def perf_metrics(equity: pd.Series, capital: float, trades: list[dict] | None = None,
-                 position: pd.Series | None = None, bench_equity: pd.Series | None = None) -> dict:
-    eq = pd.concat([pd.Series([capital], index=[equity.index[0] - pd.Timedelta(seconds=1)]), equity])
-    rets = eq.pct_change().dropna()
-    ppy = periods_per_year(equity.index)
+                 position: pd.Series | None = None, bench_equity: pd.Series | None = None,
+                 *, ppy: float | None = None) -> dict:
+    rets = V.equity_returns(equity, capital)
+    ppy = ppy if ppy is not None else periods_per_year(equity.index)
     yrs = _years(equity.index)
     total = equity.iloc[-1] / capital - 1
     cagr = (equity.iloc[-1] / capital) ** (1 / yrs) - 1 if equity.iloc[-1] > 0 else -1.0
     vol = rets.std() * math.sqrt(ppy)
-    sharpe = rets.mean() / rets.std() * math.sqrt(ppy) if rets.std() > 0 else 0.0
+    sharpe = equity_sharpe(rets, ppy)
     downside = rets[rets < 0]
     dstd = math.sqrt((downside ** 2).sum() / max(len(rets), 1)) * math.sqrt(ppy)
     sortino = rets.mean() * ppy / dstd if dstd > 0 else 0.0
-    dd = drawdown(eq)
+    dd = drawdown(equity, capital)
     max_dd = dd.min()
     # longest drawdown duration in days
     underwater = dd < 0
@@ -213,7 +226,7 @@ def perf_metrics(equity: pd.Series, capital: float, trades: list[dict] | None = 
         elif not u and cur_start is not None:
             longest = max(longest, (t - cur_start).days); cur_start = None
     if cur_start is not None:
-        longest = max(longest, (eq.index[-1] - cur_start).days)
+        longest = max(longest, (equity.index[-1] - cur_start).days)
     m = {
         "total_return": total * 100, "cagr": cagr * 100, "volatility": vol * 100, "sharpe": sharpe,
         "sortino": sortino, "max_drawdown": max_dd * 100, "max_dd_days": longest,
@@ -241,7 +254,7 @@ def perf_metrics(equity: pd.Series, capital: float, trades: list[dict] | None = 
     if position is not None:
         m["exposure"] = float((position != 0).mean() * 100)
     if bench_equity is not None:
-        br = bench_equity.pct_change().reindex(rets.index).fillna(0)
+        br = V.equity_returns(bench_equity, capital).reindex(rets.index).fillna(0)
         if br.std() > 0 and rets.std() > 0:
             beta = np.cov(rets, br)[0, 1] / br.var()
             m["beta"] = beta
@@ -296,15 +309,20 @@ def data_source_note(ticker: str, interval: str, df: pd.DataFrame) -> str:
     return f"Prices: {source_of(ticker, interval)}, last bar {df.index[-1]:%Y-%m-%d}."
 
 
-def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str | None, end: str | None,
-                 interval: str = "1d", cfg: BacktestConfig | None = None, robustness: bool = True,
-                 detail: bool = True) -> dict:
-    strat = strat_lib.get(strategy_key)
-    p = strat.clean(params)
+def strategy_parameters(strategy_key: str, params: dict | None) -> dict:
+    p = strat_lib.get(strategy_key).clean(params)
     if strategy_key in ("sma_cross", "ema_cross", "macd") and p["fast"] >= p["slow"]:
         p["fast"], p["slow"] = min(p["fast"], p["slow"]), max(p["fast"], p["slow"])
         if p["fast"] == p["slow"]:
             p["slow"] = p["fast"] + 1
+    return p
+
+
+def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str | None, end: str | None,
+                 interval: str = "1d", cfg: BacktestConfig | None = None, robustness: bool = True,
+                 detail: bool = True) -> dict:
+    strat = strat_lib.get(strategy_key)
+    p = strategy_parameters(strategy_key, params)
     pdata, trade_start = load(ticker, start, end, interval, warmup_bars=strat.warmup(p))
     cfg = (cfg or BacktestConfig()).resolved(pdata.asset_class, ticker)
     notes: list[str] = []
@@ -330,11 +348,13 @@ def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str
         "config": asdict(cfg),
         "period": {"start": out.equity.index[0].strftime("%Y-%m-%d"), "end": out.equity.index[-1].strftime("%Y-%m-%d")},
         "metrics": metrics, "benchmark": bmetrics, "notes": notes,
+        "trade_evidence": V.trade_evidence(out.trades),
         "data_source": data_source_note(ticker, interval, df),
+        "data_fingerprint": data_fingerprint(df[["Open", "High", "Low", "Close"]]),
     }
     ppy = periods_per_year(out.equity.index)
     val: dict = {"monthly": V.monthly_stability(out.equity, cfg.capital, bench, position=out.position),
-                 "sr_stats": V.sr_stats(out.equity)}
+                 "sr_stats": V.sr_stats(None, returns=V.equity_returns(out.equity, cfg.capital).to_numpy())}
     val["confidence"] = V.sharpe_confidence(val["sr_stats"], 1, None, ppy)
     if strategy_key != "buy_hold":
         val["random"] = V.random_entries(df, out.trades, start_i, 2 * (cfg.commission_bps + cfg.slippage_bps) / 1e4)
@@ -348,8 +368,8 @@ def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str
     result["series"] = {
         "equity": _line(out.equity, intraday, 2),
         "benchmark": _line(bench, intraday, 2),
-        "drawdown": _line(drawdown(out.equity) * 100, intraday, 2),
-        "benchmark_drawdown": _line(drawdown(bench) * 100, intraday, 2),
+        "drawdown": _line(drawdown(out.equity, cfg.capital) * 100, intraday, 2),
+        "benchmark_drawdown": _line(drawdown(bench, cfg.capital) * 100, intraday, 2),
         "price": [{"time": _time(t, intraday), "open": round(r.Open, 6), "high": round(r.High, 6),
                    "low": round(r.Low, 6), "close": round(r.Close, 6)} for t, r in px.iterrows()],
         "overlays": {k: _line(v.iloc[start_i:], intraday, 6) for k, v in strat.overlays(df, p).items()},
@@ -373,10 +393,21 @@ def run_backtest(ticker: str, strategy_key: str, params: dict | None, start: str
     result["monthly"] = monthly_table(out.equity, cfg.capital)
     result["benchmark_monthly"] = monthly_table(bench, cfg.capital)
     if robustness and strategy_key != "buy_hold":
+        costly = BacktestConfig(**asdict(cfg))
+        costly.commission_bps *= 2
+        costly.slippage_bps *= 2
+        stressed = simulate(df, target, start_i, costly)
+        delayed = simulate(df, target.shift(1), start_i, cfg)
+        result["execution_sensitivity"] = {
+            "double_cost_return_pct": 100 * (stressed.equity.iloc[-1] / cfg.capital - 1),
+            "extra_bar_signal_delay_return_pct": 100 * (delayed.equity.iloc[-1] / cfg.capital - 1),
+        }
         result["robustness"] = robustness_report(df, strat, p, start_i, cfg, out.equity)
         wf = V.walk_forward(df, strat, p, start_i, cfg, ppy, simulate)
         if wf:
-            result["series"]["walk_forward"] = _line(wf.pop("equity"), intraday, 2)
+            oos_equity = wf.pop("equity")
+            result["series"]["walk_forward"] = _line(oos_equity, intraday, 2)
+            result["series"]["walk_forward_drawdown"] = _line(drawdown(oos_equity, cfg.capital) * 100, intraday, 2)
         val["walk_forward"] = wf
         val["bootstrap"] = V.bootstrap(out.equity, cfg.capital)
     result["verdict"] = strategy_verdict(result)
@@ -387,17 +418,15 @@ def robustness_report(df: pd.DataFrame, strat, p: dict, start_i: int, cfg: Backt
                       equity: pd.Series) -> dict:
     # 1) in-sample vs out-of-sample (chronological 70/30 split of the same run)
     split = int(len(equity) * 0.7)
-    def seg_sharpe(e: pd.Series):
-        r = e.pct_change().dropna()
-        return float(r.mean() / r.std() * math.sqrt(periods_per_year(e.index))) if len(r) > 5 and r.std() > 0 else 0.0
-    def seg_cagr(e: pd.Series):
-        yrs = _years(e.index)
-        return float(((e.iloc[-1] / e.iloc[0]) ** (1 / yrs) - 1) * 100) if e.iloc[0] > 0 and e.iloc[-1] > 0 else None
-    ins, oos = equity.iloc[:split], equity.iloc[split - 1:]
+    def segment_metrics(equity, capital):
+        metrics = perf_metrics(equity, capital)
+        return {key: metrics[key] for key in ("sharpe", "cagr")}
+
+    ins, oos = equity.iloc[:split], equity.iloc[split:]
     split_info = {
         "split_date": equity.index[split].strftime("%Y-%m-%d"),
-        "in_sample": {"sharpe": seg_sharpe(ins), "cagr": seg_cagr(ins)},
-        "out_of_sample": {"sharpe": seg_sharpe(oos), "cagr": seg_cagr(oos)},
+        "in_sample": segment_metrics(ins, cfg.capital),
+        "out_of_sample": segment_metrics(oos, ins.iloc[-1]) if ins.iloc[-1] > 0 else None,
     }
     # 2) parameter sensitivity grid over the first two numeric params
     grid = None
@@ -424,10 +453,10 @@ def robustness_report(df: pd.DataFrame, strat, p: dict, start_i: int, cfg: Backt
                     row.append(None); continue
                 tgt = strat.fn(base_df, q, cfg.allow_short)
                 eq = simulate(base_df, tgt, start_i, cfg).equity
-                row.append(round(seg_sharpe(eq), 2))
+                row.append(round(equity_sharpe(V.equity_returns(eq, cfg.capital), periods_per_year(eq.index)), 2))
             cells.append(row)
         flat = [v for r in cells for v in r if v is not None]
-        base = seg_sharpe(equity)
+        base = equity_sharpe(V.equity_returns(equity, cfg.capital), periods_per_year(equity.index))
         stable = sum(1 for v in flat if v > 0 and (base <= 0 or v >= 0.5 * base)) / len(flat) if flat else None
         grid = {"x_param": px.label or px.name, "y_param": (py.label or py.name) if py else None,
                 "x_values": xs, "y_values": ys if py else [], "sharpe": cells,
@@ -444,6 +473,42 @@ def strategy_verdict(r: dict) -> dict:
     if r["strategy"] == "buy_hold":
         return {"label": "Benchmark", "score": None, "pros": [], "cons": [],
                 "summary": "Buy & hold is the benchmark other strategies are measured against."}
+    val = r.get("validation") or {}
+    wf = val.get("walk_forward") or {}
+    rnd = val.get("random") or {}
+    conf = val.get("confidence") or {}
+    split = rob.get("split") or {}
+    oos = wf.get("oos") or {}
+    recent = split.get("out_of_sample") or {}
+    evidence = r.get("trade_evidence") or {}
+    nt = evidence.get("completed_trades", 0)
+    trade_days = evidence.get("trade_days", 0)
+    folds = wf.get("folds", [])
+    def available(value):
+        return isinstance(value, (int, float)) and math.isfinite(value)
+
+    missing = []
+    if not all(available(m.get(key)) for key in ("sharpe", "cagr", "max_drawdown")):
+        missing.append("The headline return, drawdown, or Sharpe is unavailable.")
+    if nt < 10:
+        missing.append(f"Only {nt} completed trades. At least 10 are required.")
+    if trade_days < 5:
+        missing.append(f"Completed trades started on {trade_days} distinct days. At least 5 are required.")
+    if len(folds) < 2:
+        missing.append("Independent validation needs at least two walk-forward test periods.")
+    elif any(fold.get("test_trade_days", 0) < 2 for fold in folds):
+        missing.append("Each walk-forward period needs completed trades started on at least two distinct days.")
+    if not all(available(oos.get(key)) for key in ("sharpe", "cagr")):
+        missing.append("Walk-forward return and Sharpe are unavailable.")
+    if r.get("mode") not in ("intraday", "intraday_options") and not available(recent.get("sharpe")):
+        missing.append("The recent-period Sharpe is unavailable.")
+    if not all(available(rnd.get(key)) for key in ("p_value", "actual_avg_trade")):
+        missing.append("The random-entry comparison is unavailable.")
+    if not available(conf.get("probability")):
+        missing.append("Sharpe confidence is unavailable.")
+    if missing:
+        return {"label": "Insufficient evidence", "score": None, "pros": [], "cons": missing,
+                "summary": "These results describe the tested sample. Validation evidence is incomplete."}
     # An intraday rule is judged against cash (zero), not against buying at the open and selling at the close every
     # day: that "benchmark" pays its costs every session and loses heavily, so beating it proves nothing.
     vs_bh = r.get("mode") not in ("intraday", "intraday_options")
@@ -485,20 +550,14 @@ def strategy_verdict(r: dict) -> dict:
         elif dd < bdd:
             score -= 10; cons.append(f"Deeper worst drawdown than buy & hold ({dd:.1f}% vs {bdd:.1f}%).")
         dominated = cagr < bcagr and sh < bsh - 0.1 and not better_calmar
-    nt = m.get("trades") or 0
-    if nt < 10:
-        score -= 10; cons.append(f"Only {nt} trades, which is too few to separate skill from luck.")
-    elif nt >= 30:
+    if nt >= 30:
         pros.append(f"{nt} trades gives a reasonable sample size.")
-    split = rob.get("split")
     if split:
         o = split["out_of_sample"]["sharpe"]
         if o > 0.3:
             score += 5; pros.append(f"Still worked in the most recent 30% of the data (Sharpe {o:.2f} after {split['split_date']}).")
         elif o <= 0:
             score -= 10; cons.append(f"Did not work in the most recent 30% of the data (Sharpe {o:.2f} after {split['split_date']}).")
-    val = r.get("validation") or {}
-    wf = val.get("walk_forward")
     wf_lags = False
     if wf:
         o, c_ = wf["oos"]["sharpe"], wf["oos"]["cagr"] or 0
@@ -521,7 +580,6 @@ def strategy_verdict(r: dict) -> dict:
                                      f"periods; it beat holding in {wf.get('folds_beat_bh', 0)}/{nf}.")
         else:
             cons.append(f"Weak walk-forward result on {nf} unseen periods (Sharpe {o:.2f}).")
-    rnd = val.get("random")
     if rnd:
         if rnd["p_value"] <= 0.05:
             if (rnd.get("actual_avg_trade") or 0) > 0:
@@ -532,10 +590,9 @@ def strategy_verdict(r: dict) -> dict:
         elif rnd["p_value"] > 0.3:
             score -= 15; cons.append(f"Random entries with the same holding times did about as well (the strategy beat only "
                                      f"{rnd['percentile']:.0f}% of them) - the result may come from the market, not the signal.")
-    conf = val.get("confidence")
     if conf:
         pr, tr_ = conf["probability"], conf["trials"]
-        what = f"after allowing for picking the best of {tr_} strategies" if tr_ > 1 else "from this sample"
+        what = f"after allowing for selection across {tr_} backtest trials" if tr_ > 1 else "from this sample"
         if pr < 70:
             score -= 10; cons.append(f"Only {pr:.0f}% likely that the true Sharpe is above zero {what}.")
         elif pr >= 95:
@@ -554,12 +611,12 @@ def strategy_verdict(r: dict) -> dict:
         elif st < 40:
             score -= 15; cons.append(f"Fragile: only {st:.0f}% of nearby parameter settings work, a sign of curve-fitting.")
     score = max(0, min(100, score))
-    oos_ok = not split or split["out_of_sample"]["sharpe"] > 0
-    wf_ok = not wf or (wf["oos"]["sharpe"] > 0 and (wf["oos"]["cagr"] or 0) > 0 and not wf_lags)
-    rnd_ok = not rnd or (rnd["p_value"] <= 0.2 and (rnd.get("actual_avg_trade") or 0) > 0)
-    conf_ok = not conf or conf["probability"] >= 80
+    oos_ok = not vs_bh or recent["sharpe"] > 0
+    wf_ok = oos["sharpe"] > 0 and oos["cagr"] > 0 and not wf_lags
+    rnd_ok = rnd["p_value"] <= 0.2 and rnd["actual_avg_trade"] > 0
+    conf_ok = conf["probability"] >= 80
     bh_ok = not vs_bh or sh >= bsh - 0.1    # "Promising" says it beat or matched holding risk-adjusted
-    if (sh < 0.5 or not oos_ok or not wf_ok or not rnd_ok or not conf_ok or not bh_ok) and score >= 65:
+    if (cagr <= 0 or sh < 0.5 or not oos_ok or not wf_ok or not rnd_ok or not conf_ok or not bh_ok) and score >= 65:
         score = 60  # gate: "Promising" needs a decent Sharpe, a working recent period, a passed walk-forward,
         #             timing better than random entries, a Sharpe that is likely real and no worse than holding
     if sh < 0:

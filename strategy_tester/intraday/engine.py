@@ -50,16 +50,16 @@ class Market:
         M = {c: np.full((n, MINUTES), np.nan) for c in ("Open", "High", "Low", "Close")}
         for c in M:
             M[c][di, k] = bars[c].to_numpy(float)
-        # fill missing minutes flat at the last close (no invented movement)
+        # Carry forward completed closes for indicators only. A missing bar
+        # cannot supply an open, a touch, or a fill.
+        self.observed = np.logical_and.reduce([np.isfinite(v) for v in M.values()])
         c = pd.DataFrame(M["Close"]).ffill(axis=1).to_numpy()
-        first_open = pd.DataFrame(M["Open"]).bfill(axis=1).to_numpy()[:, 0]
-        c = np.where(np.isnan(c), first_open[:, None], c)
-        for name in ("Open", "High", "Low"):
-            M[name] = np.where(np.isnan(M[name]), c, M[name])
         self.o, self.h, self.l, self.c = M["Open"], M["High"], M["Low"], c
         self.day_open = self.o[:, 0]
         self.prev_close = np.r_[np.nan, self.c[:-1, -1]]
-        ph, pl, pc = np.r_[np.nan, self.h.max(axis=1)[:-1]], np.r_[np.nan, self.l.min(axis=1)[:-1]], self.prev_close
+        ph = np.r_[np.nan, np.fmax.reduce(self.h, axis=1)[:-1]]
+        pl = np.r_[np.nan, np.fmin.reduce(self.l, axis=1)[:-1]]
+        pc = self.prev_close
         self.prev_high, self.prev_low = ph, pl
         p = (ph + pl + pc) / 3
         bc = (ph + pl) / 2
@@ -77,12 +77,16 @@ class Market:
         self._ind_cache: dict = {}
 
     def slice_days(self, start: str | None, end: str | None) -> np.ndarray:
+        days = self.requested_days(start, end)
+        return days[self.observed[days, 0] & self.observed[days, EOD_K]]
+
+    def requested_days(self, start: str | None, end: str | None) -> np.ndarray:
         m = np.ones(len(self.days), bool)
         if start:
             m &= self.days >= pd.Timestamp(start)
         if end:
             m &= self.days <= pd.Timestamp(end)
-        m[0] = False                       # the first stored day has no previous session
+        m[:1] = False                      # the first stored day has no previous session
         return np.flatnonzero(m)
 
     # ---- tf-minute indicators on the continuous series (completed tf bars only), mapped back to minutes
@@ -147,7 +151,7 @@ def events(mk: Market, rule: Rule) -> np.ndarray:
             sign_vec = np.sign(mk.gap_pct)
             ev[:, k] = np.nan_to_num(sign_vec)
         elif rule.side == "trend":                 # with the move from the open at the entry minute
-            ev[:, k] = np.sign(mk.c[:, max(k - 1, 0)] - mk.day_open) if k > 0 else 0
+            ev[:, k] = np.nan_to_num(np.sign(mk.c[:, k - 1] - mk.day_open)) if k > 0 else 0
         else:
             ev[:, k] = sign
         return ev
@@ -172,7 +176,7 @@ def events(mk: Market, rule: Rule) -> np.ndarray:
         sig = np.where(sig > 0, 1, 0)
     elif rule.side == "short":
         sig = np.where(sig < 0, -1, 0)
-    ev[:, 1:] = sig[:, :-1]                         # decided on the completed bar, entered at the next open
+    ev[:, 1:] = np.where(mk.observed[:, :-1], sig[:, :-1], 0)
     return ev
 
 
@@ -223,7 +227,8 @@ def exit_minute(rule: Rule) -> int:
     return min(k_of(rule.exit_time), EOD_K) if rule.exit_time else EOD_K
 
 
-def index_exit(mk: Market, rule: Rule, d: int, k: int, sign: int, sp, tp, tr, k_exit: int) -> tuple[int, float, str, bool]:
+def index_exit(mk: Market, rule: Rule, d: int, k: int, sign: int, sp, tp, tr, k_exit: int,
+               *, wait_for_open: bool = True) -> tuple[int, float, str, bool]:
     """Where a trade entered at minute k's open leaves on the index: (minute, price, reason, at_open). `at_open` is
     True when the exit is at a minute's open (time exit, or a bar that opens through the level), False when a level
     is touched inside the minute."""
@@ -243,7 +248,7 @@ def index_exit(mk: Market, rule: Rule, d: int, k: int, sign: int, sp, tp, tr, k_
     i_fix = first(adv >= sp) if sp else n
     i_tr, trail_lvl = n, None
     if tr:
-        best_prev = np.r_[0.0, np.maximum.accumulate(fav)[:-1]]   # best excursion up to the PREVIOUS bar
+        best_prev = np.fmax.accumulate(np.r_[0.0, fav[:-1]])
         trail_lvl = entry + sign * (best_prev - tr)
         touched = (seg_l <= trail_lvl) if sign > 0 else (seg_h >= trail_lvl)
         i_tr = first((best_prev >= tr_after) & touched)
@@ -263,6 +268,8 @@ def index_exit(mk: Market, rule: Rule, d: int, k: int, sign: int, sp, tp, tr, k_
         lvl = entry + sign * tp
         gap_through = bool((seg_o[i_t] - lvl) * sign > 0 and i_t > 0)
         return k + i_t, float(seg_o[i_t] if gap_through else lvl), "Target", gap_through
+    if wait_for_open and not mk.observed[d, k_exit]:
+        k_exit += int(np.flatnonzero(mk.observed[d, k_exit:EOD_K + 1])[0])
     return k_exit, float(o[k_exit]), ("Time exit" if rule.exit_time else "End of day"), True
 
 
@@ -287,7 +294,7 @@ def simulate(mk: Market, rule: Rule, day_idx: np.ndarray, ev: np.ndarray | None 
         o = mk.o[d]
         k_from, n_tr, n_loss, day_pts = 0, 0, 0, 0.0
         for k in cand:
-            if k < k_from or n_tr >= rule.max_trades:
+            if k < k_from or n_tr >= rule.max_trades or not mk.observed[d, k]:
                 continue
             if day_stopped(rule, day_pts, day_pts * rs_pt, n_loss):
                 break

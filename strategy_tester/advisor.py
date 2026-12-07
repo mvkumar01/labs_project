@@ -16,12 +16,25 @@ def _ret(close: pd.Series, bars: int) -> float | None:
     return float(close.iloc[-1] / close.iloc[-1 - bars] - 1) * 100
 
 
+def _window(close: pd.Series, offset: pd.DateOffset) -> pd.Series:
+    cutoff = close.index[-1] - offset
+    first = close.index.searchsorted(cutoff, side="right") - 1
+    if first < 0 or cutoff - close.index[first] > pd.Timedelta(days=10):
+        return close.iloc[:0]
+    return close.iloc[first:]
+
+
+def _calendar_return(close: pd.Series, **offset) -> float | None:
+    window = _window(close, pd.DateOffset(**offset))
+    return _ret(window, len(window) - 1) if len(window) >= 2 else None
+
+
 def _cagr(close: pd.Series, years: int) -> float | None:
-    start = close.index[-1] - pd.DateOffset(years=years)
-    if close.index[0] > start + pd.Timedelta(days=10):
+    window = _window(close, pd.DateOffset(years=years))
+    if len(window) < 2:
         return None
-    s = close[close.index >= start]
-    return float((s.iloc[-1] / s.iloc[0]) ** (1 / years) - 1) * 100
+    elapsed = (window.index[-1] - window.index[0]).days / 365.25
+    return float((window.iloc[-1] / window.iloc[0]) ** (1 / elapsed) - 1) * 100
 
 
 def _clip(x, lo=0.0, hi=100.0):
@@ -37,24 +50,28 @@ def analyze(ticker: str) -> dict:
     last = float(close.iloc[-1])
     sma50, sma200 = ind.sma(close, 50), ind.sma(close, 200)
     rsi14 = ind.rsi(close, 14)
-    rets = close.pct_change().dropna()
-    one_y = rets.iloc[-252:]
-    three_y = rets.iloc[-756:]
-    vol = float(one_y.std() * math.sqrt(252) * 100)
-    sharpe3 = float(three_y.mean() / three_y.std() * math.sqrt(252)) if three_y.std() > 0 else 0.0
-    c5 = close[close.index >= close.index[-1] - pd.DateOffset(years=5)]
-    dd5 = float((c5 / c5.cummax() - 1).min() * 100)
+    c1 = _window(close, pd.DateOffset(years=1))
+    c3 = _window(close, pd.DateOffset(years=3))
+    c5 = _window(close, pd.DateOffset(years=5))
+    one_y = c1.pct_change().dropna()
+    three_y = c3.pct_change().dropna()
+    vol = float(one_y.std() * math.sqrt(engine.periods_per_year(c1.index)) * 100) if len(one_y) >= 2 else None
+    sharpe3 = None
+    if len(three_y) >= 2 and three_y.std() > 0:
+        sharpe3 = float(three_y.mean() / three_y.std() * math.sqrt(engine.periods_per_year(c3.index)))
+    dd5 = float((c5 / c5.cummax() - 1).min() * 100) if len(c5) else None
     ath = float(close.max())
-    hi52, lo52 = float(close.iloc[-252:].max()), float(close.iloc[-252:].min())
+    c52 = _window(close, pd.DateOffset(weeks=52))
+    hi52, lo52 = (float(c52.max()), float(c52.min())) if len(c52) else (None, None)
 
     stats = {
         "price": last, "date": close.index[-1].strftime("%Y-%m-%d"),
-        "change_1d": _ret(close, 1), "ret_1m": _ret(close, 21), "ret_3m": _ret(close, 63),
-        "ret_6m": _ret(close, 126), "ret_1y": _ret(close, 252),
+        "change_1d": _ret(close, 1), "ret_1m": _calendar_return(close, months=1), "ret_3m": _calendar_return(close, months=3),
+        "ret_6m": _calendar_return(close, months=6), "ret_1y": _calendar_return(close, years=1),
         "cagr_3y": _cagr(close, 3), "cagr_5y": _cagr(close, 5), "cagr_10y": _cagr(close, 10),
         "volatility_1y": vol, "sharpe_3y": sharpe3, "max_drawdown_5y": dd5,
         "from_ath": (last / ath - 1) * 100, "high_52w": hi52, "low_52w": lo52,
-        "range_position_52w": (last - lo52) / (hi52 - lo52) * 100 if hi52 > lo52 else None,
+        "range_position_52w": (last - lo52) / (hi52 - lo52) * 100 if hi52 is not None and hi52 > lo52 else None,
         "sma50": float(sma50.iloc[-1]) if not np.isnan(sma50.iloc[-1]) else None,
         "sma200": float(sma200.iloc[-1]) if not np.isnan(sma200.iloc[-1]) else None,
         "rsi14": float(rsi14.iloc[-1]) if not np.isnan(rsi14.iloc[-1]) else None,
@@ -64,8 +81,8 @@ def analyze(ticker: str) -> dict:
     # ---- scores ------------------------------------------------------------------------
     factors = []
     s50, s200 = stats["sma50"], stats["sma200"]
-    if s200:
-        slope = float(sma200.iloc[-1] / sma200.iloc[-21] - 1) if len(sma200.dropna()) > 21 else 0
+    if s200 and len(sma200.dropna()) >= 21:
+        slope = float(sma200.iloc[-1] / sma200.iloc[-21] - 1)
         trend = (35 if last > s200 else 0) + (30 if s50 and s50 > s200 else 0) + \
                 (20 if s50 and last > s50 else 0) + (15 if slope > 0 else 0)
         desc = []
@@ -79,17 +96,21 @@ def analyze(ticker: str) -> dict:
         mom = _clip(50 + (0.5 * r6 + 0.5 * r12) * 1.5)
         detail = f"6-month return {r6:+.1f}%, 12-month {r12:+.1f}%."
         if stats["rsi14"] and stats["rsi14"] > 75:
-            mom = _clip(mom - 10); detail += f" RSI {stats['rsi14']:.0f} is overbought, so a pullback is common."
+            mom = _clip(mom - 10); detail += f" RSI {stats['rsi14']:.0f} is overbought,."
         elif stats["rsi14"] and stats["rsi14"] < 25:
             detail += f" RSI {stats['rsi14']:.0f} is deeply oversold."
         factors.append({"name": "Momentum", "score": mom, "weight": 1.0, "detail": detail})
-    risk = _clip(100 - (vol - 10) * 2.2 + max(dd5, -60) * 0.4 + 20)
-    factors.append({"name": "Risk", "score": risk, "weight": 0.8,
-                    "detail": f"Annualised volatility {vol:.1f}%; worst 5-year drawdown {dd5:.1f}%. A higher score means a calmer instrument."})
-    perf = _clip(50 + sharpe3 * 30)
-    c5y = stats["cagr_5y"]
-    factors.append({"name": "Track record", "score": perf, "weight": 1.0,
-                    "detail": f"3-year Sharpe ratio {sharpe3:.2f}" + (f"; 5-year CAGR {c5y:+.1f}%." if c5y is not None else ".")})
+    if vol is not None and dd5 is not None:
+        risk = _clip(100 - (vol - 10) * 2.2 + max(dd5, -60) * 0.4 + 20)
+        factors.append({"name": "Risk", "score": risk, "weight": 0.8,
+                        "detail": f"Annualised volatility {vol:.1f}%. Worst 5-year drawdown {dd5:.1f}%."})
+    if sharpe3 is not None:
+        perf = _clip(50 + sharpe3 * 30)
+        c5y = stats["cagr_5y"]
+        detail = f"3-year Sharpe ratio {sharpe3:.2f}."
+        if c5y is not None:
+            detail += f" 5-year CAGR {c5y:+.1f}%."
+        factors.append({"name": "Track record", "score": perf, "weight": 1.0, "detail": detail})
 
     fundamentals = {}
     if ac == "equity":
@@ -129,11 +150,22 @@ def analyze(ticker: str) -> dict:
             factors.append({"name": "Quality & growth", "score": float(np.mean(q_pts)), "weight": 1.0,
                             "detail": ", ".join(q_desc) + "."})
 
+    expected = {"Trend": 1.0, "Momentum": 1.0, "Risk": 0.8, "Track record": 1.0}
+    if ac == "equity":
+        expected.update({"Valuation": 1.0, "Quality & growth": 1.0})
+    available = [f["name"] for f in factors]
+    missing = [name for name in expected if name not in available]
     wsum = sum(f["weight"] for f in factors)
-    overall = sum(f["score"] * f["weight"] for f in factors) / wsum if wsum else 50
+    complete_prices = all(name in available for name in ("Trend", "Momentum", "Risk", "Track record"))
+    overall = sum(f["score"] * f["weight"] for f in factors) / wsum if complete_prices else None
+    coverage = {"available": available, "missing": missing,
+                "weight_pct": round(wsum / sum(expected.values()) * 100)}
     for f in factors:
         f["score"] = round(f["score"])
-    label = "Favorable" if overall >= 62 else ("Neutral" if overall >= 45 else "Unfavorable")
+    if overall is None:
+        label = "Insufficient evidence"
+    else:
+        label = "Favorable" if overall >= 62 else ("Neutral" if overall >= 45 else "Unfavorable")
 
     # ---- which systematic approaches have worked on it --------------------------------
     start = (close.index[-1] - pd.DateOffset(years=10)).strftime("%Y-%m-%d")
@@ -145,10 +177,10 @@ def analyze(ticker: str) -> dict:
         except Exception:
             continue
         m = r["metrics"]
-        fit.append({"strategy": key, "name": r["strategy_name"], "cagr": m["cagr"], "sharpe": m["sharpe"],
+        fit.append({"strategy": key, "name": r["strategy_name"], "period": r["period"], "cagr": m["cagr"], "sharpe": m["sharpe"],
                     "max_drawdown": m["max_drawdown"], "trades": m.get("trades"), "exposure": m.get("exposure")})
         curves[r["strategy_name"]] = r["series"]["equity"]
-    fit.sort(key=lambda x: x["sharpe"] or -9, reverse=True)
+    fit.sort(key=lambda x: x["sharpe"] if x["sharpe"] is not None else -math.inf, reverse=True)
 
     # ---- chart series (5y) -----------------------------------------------------------
     c = df[df.index >= df.index[-1] - pd.DateOffset(years=5)]
@@ -164,31 +196,26 @@ def analyze(ticker: str) -> dict:
         bear.append(f"RSI(14) is {stats['rsi14']:.0f}, which is overbought in the short term. Entries after sharp rallies often see a pullback.")
     if stats["ret_1y"] is not None and stats["ret_1y"] < 0:
         bear.append(f"Down {abs(stats['ret_1y']):.1f}% over the past year.")
-    if stats["max_drawdown_5y"] < -35:
+    if dd5 is not None and dd5 < -35:
         bear.append(f"It fell {abs(stats['max_drawdown_5y']):.0f}% from peak to trough within the last 5 years, so size positions for that.")
     summary = {
-        "Favorable": "Most of the evidence (trend, momentum, track record and valuation where available) leans positive.",
-        "Neutral": "The evidence is mixed. Some factors support the instrument and others argue for caution.",
-        "Unfavorable": "Most of the evidence currently argues for caution.",
+        "Favorable": "The available factors lean positive.",
+        "Neutral": "The available factors give a mixed reading.",
+        "Unfavorable": "The available factors lean negative.",
+        "Insufficient evidence": "The price history does not cover all four price factors.",
     }[label]
-    # What the score is worth: its price part (trend, momentum, risk, track record) was checked on NSE's 500 most traded
-    # shares at each month-end Jan 2021 - Nov 2025 (point-in-time list, NSE prices, delisted shares included).
-    if ac == "equity" and data.is_indian(ticker):
-        summary += (" How much this score is worth: on NSE's 500 most traded shares (month-ends 2021-2025), shares whose "
-                    "price score read Unfavorable trailed the equal-weight market by about 9% over the next 12 months on "
-                    "average, and Favorable ones beat it by about 2%. Most of its value is in flagging weak shares; the "
-                    "valuation and quality parts could not be tested (only today's figures exist), and none of this "
-                    "includes costs or taxes.")
-    else:
-        summary += (" This score has only been checked on Indian shares; on other markets it is a description, "
-                    "not a tested signal.")
+    calibration = {
+        "status": "unverified",
+        "scope": "This is a descriptive scorecard. Thresholds have no verified out-of-sample calibration here.",
+    }
 
     return {
         "kind": "analysis",
         "symbol": ticker, "name": fundamentals.get("longName") or data.display_name(ticker), "asset_class": ac,
         "stats": {k: (None if isinstance(v, float) and (math.isnan(v) or math.isinf(v)) else v) for k, v in stats.items()},
         "fundamentals": fundamentals,
-        "factors": factors, "score": round(overall), "label": label, "summary": summary,
+        "factors": factors, "score": round(overall) if overall is not None else None,
+        "label": label, "summary": summary, "factor_coverage": coverage, "calibration": calibration,
         "bull_points": bull, "bear_points": bear,
         "data_source": f"Prices: {data.source_of(ticker, '1d')}." + (" Valuation and quality figures: Yahoo Finance." if fundamentals else ""),
         "strategy_fit": fit, "strategy_curves": curves,

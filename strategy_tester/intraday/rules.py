@@ -22,6 +22,8 @@ class Rule:
     max_trades: int = 1
     day_loss_pts: float | None = None
     lots: int = 1
+    capital: float = 200_000.0
+    short_margin_per_lot: float | None = None
     day_loss_rs: float | None = None      # stop for the day once the day's net P&L is this many rupees down
     day_target_rs: float | None = None    # ... or this many rupees up
     max_losses: int | None = None         # ... or after this many losing trades
@@ -42,7 +44,10 @@ class Rule:
 SYMBOLS = [("bank nifty", "BANKNIFTY"), ("banknifty", "BANKNIFTY"), ("nifty bank", "BANKNIFTY"), ("sensex", "SENSEX"),
            ("nifty 50", "NIFTY"), ("nifty50", "NIFTY"), ("nifty", "NIFTY"), ("^nsebank", "BANKNIFTY"), ("^bsesn", "SENSEX"),
            ("^nsei", "NIFTY")]
-OPTION_CUES = re.compile(r"\b(options?|ce|pe|calls?|puts?|premium|atm|itm|otm|strikes?|delta|expiry)\b", re.I)
+OPTION_CUES = re.compile(r"\b(options?|ce|pe|calls?|puts?|premium|atm|itm|otm|strikes?|delta|expiry|straddles?|strangles?)\b", re.I)
+MULTI_LEG = re.compile(r"\b(straddles?|strangles?|spreads?|iron condors?|butterfl(?:y|ies)|multi[- ]leg|hedge[ds]?|hedging)\b")
+EXIT_LEAD = r"(?:\bexit|\bsquare[- ]?off|\bclose|\bcover|\bout|\bbook|\bsell(?=\s+(?:at|by|before)))\b"
+CLOCK = r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?(?![\d:%]|\.\d)"
 INTRADAY_CUES = re.compile(
     r"\b(intraday|intra-day|scalp\w*|opening range|\borb\b|gap[- ]?(?:up|down)|gaps? (?:up|down)|at \d{1,2}[:.]\d{2}|"
     r"options?|ce|pe|calls?|puts?|premium|atm|itm|otm|"
@@ -52,6 +57,8 @@ INTRADAY_CUES = re.compile(
 
 def _hhmm(h: str, m: str | None, ampm: str | None) -> str:
     hh, mm = int(h), int(m or 0)
+    if ampm and ampm.lower() == "am" and hh == 12:
+        hh = 0
     if ampm and ampm.lower() == "pm" and hh < 12:
         hh += 12
     if not ampm and hh < 8:              # "3:15" in a trading context means 15:15
@@ -64,7 +71,7 @@ TIME_RE = r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?"
 
 def find_time(lead: str, low: str) -> str | None:
     """The first clock time after `lead` (e.g. "at", "exit at"): needs minutes (9:20, 15.15) or am/pm (3 pm)."""
-    for m in re.finditer(lead + r"\s+(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?(?![\d.%])", low):
+    for m in re.finditer(lead + r"\s+" + CLOCK, low):
         if m.group(2) or m.group(3):
             hh = int(m.group(1))
             if hh <= 23 and (not m.group(2) or int(m.group(2)) < 60):
@@ -81,7 +88,7 @@ def symbol_of(text: str) -> str | None:
 
 
 def is_intraday(text: str) -> bool:
-    return bool(symbol_of(text)) and bool(INTRADAY_CUES.search(text))
+    return bool(symbol_of(text)) and bool(INTRADAY_CUES.search(text) or MULTI_LEG.search(text.lower()))
 
 
 def _num(pat: str, low: str) -> float | None:
@@ -92,6 +99,21 @@ def _num(pat: str, low: str) -> float | None:
 def parse(text: str) -> tuple[Rule, list[str]]:
     """Read an intraday request into a Rule; notes explain the assumptions made."""
     low = text.lower().replace("’", "'")
+    if MULTI_LEG.search(low):
+        raise ValueError("This beta supports one option leg per trade. Rewrite the request as a single-leg strategy.")
+    if re.search(r"\b(?:overnight|next (?:trading )?(?:day|session)|hold (?:for|until) \d+ days?)\b", low):
+        raise ValueError("Intraday trades must close during the same session.")
+    if re.search(r"\b(?:except(?: on)?|skip|avoid|not on|no trades? on)\s+(?:the\s+)?"
+                 r"(?:monday|tuesday|wednesday|thursday|friday|weekend)s?\b", low):
+        raise ValueError("List the weekdays to trade, for example 'on Monday and Wednesday'.")
+    for clause in re.finditer(r"\b(when|if|unless|provided that|only after|as long as)\s+([^,;]+)", low):
+        supported = re.match(r"(?:the )?(?:(?:india )?vix\s+(?:is\s+)?(?:below|under|above|over|[<>])\s*\d"
+                             r"|gaps?[- ]?(?:up|down)\b)", clause[2])
+        extra = re.search(r"\band\s+(?!(?:exit|close|cover|square[- ]?off|stop|target|trail)\b)", clause[2])
+        if clause[1] not in ("when", "if") or not supported or extra:
+            raise ValueError(f"Unsupported conditional clause: '{clause[0].strip()}'. Use a supported gap, weekday or VIX filter.")
+    if re.search(r"\b(?:vwap|macd|adx|atr|supertrend|bollinger|stochastic|sma)\b", low):
+        raise ValueError("That indicator is unavailable for intraday rules. Use an EMA crossover or RSI entry.")
     notes: list[str] = []
     r = Rule(symbol=symbol_of(text) or "NIFTY")
 
@@ -103,6 +125,8 @@ def parse(text: str) -> tuple[Rule, list[str]]:
             and not re.search(r"\b(buy|buying|long)\b", low))
     has_call = bool(re.search(r"\b(calls?|ce)\b", low))
     has_put = bool(re.search(r"\b(puts?|pe)\b", low))
+    if has_call and has_put:
+        raise ValueError("Specify a single call or put, or say 'both directions' for one leg per signal.")
 
     # ---- direction
     if re.search(r"\b(with the gap|gap direction|direction of the gap)\b", low):
@@ -137,14 +161,28 @@ def parse(text: str) -> tuple[Rule, list[str]]:
     m_ema = re.search(r"ema\s*\(?(\d+)\s*[/,&]\s*(\d+)", low) or re.search(r"(\d+)\s*/\s*(\d+)\s*ema", low)
     m_rsi = re.search(r"rsi\s*\(?(\d+)?", low)
     tf = _num(r"(?:on|using)\s*(?:the\s*)?(\d+)\s*[- ]?min", low) or 5
-    at = find_time(r"(?:\bat|\bfrom|\benter(?:ing)? at)", low)
-    if m_orb or re.search(r"\b(opening range|orb)\b", low):
+    if not 1 <= tf <= 60:
+        raise ValueError("Indicator bars must be between 1 and 60 minutes.")
+    prev_day = re.search(r"previous day'?s? (?:high|low)|\bpdh\b|\bpdl\b|yesterday'?s? (?:high|low)", low)
+    cpr_break = re.search(r"\bcpr\b", low) and re.search(r"break|cross|above|below", low) and not re.search(
+        r"(?:outside|inside) (?:the )?cpr", low)
+    orb = m_orb or re.search(r"\b(opening range|orb)\b", low)
+    if sum(bool(trigger) for trigger in (orb, prev_day, cpr_break, m_ema, m_rsi)) > 1:
+        raise ValueError("Specify one intraday entry trigger. Combining entry triggers is unavailable in this beta.")
+    if not m_ema and re.search(r"\bema\b", low):
+        raise ValueError("Specify both EMA periods, for example EMA 9/21.")
+    exit_lead = EXIT_LEAD + r"(?:\s*it)?(?:\s*(?:at|by|before))?"
+    entry_text = re.sub(exit_lead + r"\s+" + CLOCK, " ", low)
+    at = find_time(r"(?:\bat|\bfrom|\benter(?:ing)? at)", entry_text)
+    if orb:
         r.entry = {"type": "orb", "minutes": int(m_orb.group(1)) if m_orb else 15}
+        if not 1 <= r.entry["minutes"] < 370:
+            raise ValueError("Specify an opening range between 1 and 369 minutes.")
         if not m_orb:
             notes.append("Opening range taken as the first 15 minutes.")
-    elif re.search(r"previous day'?s? (?:high|low)|\bpdh\b|\bpdl\b|yesterday'?s? (?:high|low)", low):
+    elif prev_day:
         r.entry = {"type": "prev_day"}
-    elif re.search(r"\bcpr\b", low) and re.search(r"break|cross|above|below", low):
+    elif cpr_break:
         r.entry = {"type": "cpr"}
     elif m_ema:
         r.entry = {"type": "ema_cross", "fast": int(m_ema.group(1)), "slow": int(m_ema.group(2)), "tf": int(tf)}
@@ -158,6 +196,8 @@ def parse(text: str) -> tuple[Rule, list[str]]:
         r.entry = {"type": "time", "at": "09:20"}
         notes.append("No entry rule found, so the trade is entered at 09:20.")
     if r.entry["type"] == "time" and r.side == "both":
+        if is_option:
+            raise ValueError("A timed option entry needs a single call or put, or an explicit directional rule.")
         r.side = "long"
         notes.append("A timed entry needs a direction; taken as buy (say 'sell' or 'with the gap').")
 
@@ -168,9 +208,13 @@ def parse(text: str) -> tuple[Rule, list[str]]:
     r.trail_pts = _num(r"trail(?:ing)?(?:[- ]?stop)?\s*(?:of|at|=|:|by)?\s*" + pts, low)
     if r.trail_pts:
         r.trail_after_pts = _num(r"(?:after|once (?:up|in profit))\s*(\d+)\s*(?:points?|pts)", low)
-    r.exit_time = find_time(r"(?:\bexit|\bsquare[- ]?off|\bclose|\bsell|\bcover|\bout|\bbook)(?:\s*it)?(?:\s*(?:at|by|before))?", low)
-    if r.entry["type"] == "time" and r.exit_time and r.exit_time <= r.entry.get("at", "00:00"):
-        r.exit_time = None
+    r.exit_time = find_time(exit_lead, low)
+    if re.search(r"\b(?:exit|square[- ]?off|close|cover)\s+(?:it\s+)?(?:at|by|before)\s+\d", low) and r.exit_time is None:
+        raise ValueError("Use a valid clock time for the exit, for example 15:15.")
+    if r.exit_time and not ("09:15" < r.exit_time <= "15:25"):
+        raise ValueError("Intraday exits must be after 09:15 and no later than 15:25.")
+    if r.entry["type"] == "time" and not ("09:15" <= r.entry["at"] < (r.exit_time or "15:25")):
+        raise ValueError("Entry must be during the session and before the exit time.")
     mt = re.search(r"(?:max(?:imum)?|up to|at most)\s*(\d+)\s*trades?", low) or re.search(r"(\d+)\s*trades? (?:a|per) day", low)
     if mt:
         r.max_trades = int(mt.group(1))
@@ -178,8 +222,10 @@ def parse(text: str) -> tuple[Rule, list[str]]:
         r.max_trades = 1
     r.day_loss_pts = _num(r"(?:daily|day) (?:loss|stop)\s*(?:cap|limit|of)?\s*" + pts, low)
     lots = _num(r"(\d+)\s*lots?", low)
-    if lots:
+    if lots is not None:
         r.lots = int(lots)
+        if r.lots < 1:
+            raise ValueError("Specify at least one lot.")
 
     # ---- filters
     g = re.search(r"gap(?:s)?[- ]?(up|down)\s*(?:of\s*)?(?:(?:more than|above|over|>|at least)\s*)?(\d+(?:\.\d+)?)?\s*%?", low)
@@ -210,9 +256,20 @@ def parse(text: str) -> tuple[Rule, list[str]]:
 
     if is_option:
         _option_spec(low, r, notes, sell_option)
+        margin = re.search(r"\bmargin(?: of)?\s*(?:₹|rs\.?|inr)?\s*([\d,]+)\s+per lot\b", low)
+
+        if margin:
+            r.short_margin_per_lot = float(margin[1].replace(",", ""))
+        if sell_option and not r.short_margin_per_lot:
+            raise ValueError("For short options, specify a broker margin assumption such as 'margin Rs 180000 per lot'.")
     if not r.stop_pts and not r.trail_pts and not (r.option and (r.option.get("stop_pct") or r.option.get("stop_pts")
                                                                   or r.option.get("trail_pct") or r.option.get("trail_pts"))):
         notes.append("No stop given: trades run to the exit time.")
+    capital = re.search(r"\bcapital(?: of)?\s*(?:₹|rs\.?|inr)?\s*([\d,]+)", low)
+    if capital:
+        r.capital = float(capital[1].replace(",", ""))
+        if r.capital <= 0:
+            raise ValueError("Starting capital must be positive.")
     return r, notes
 
 

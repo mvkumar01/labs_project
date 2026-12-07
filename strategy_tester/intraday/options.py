@@ -369,12 +369,11 @@ def usable_days(mk: E.Market, book: Book, start: str | None, end: str | None) ->
 
 
 def _close_price(path: np.ndarray, m: int) -> tuple[float, int, bool]:
-    """Quote to close at minute m; a missing quote takes the next one within 5 minutes, else the last one before."""
+    """Return an executable quote at or after the trigger, within five minutes."""
     for q in range(m, min(m + 6, E.MINUTES)):
         if np.isfinite(path[q]):
             return float(path[q]), q, q != m
-    before = np.flatnonzero(np.isfinite(path[:m]))
-    return (float(path[before[-1]]), int(before[-1]), True) if len(before) else (float("nan"), m, True)
+    return float("nan"), m, False
 
 
 def simulate(mk: E.Market, rule: Rule, book: Book, day_idx: np.ndarray, ev: np.ndarray | None = None,
@@ -402,7 +401,10 @@ def simulate(mk: E.Market, rule: Rule, book: Book, day_idx: np.ndarray, ev: np.n
     eday = opt.get("expiry_day")
     trades: list[dict] = []
     pnl = np.zeros(len(day_idx))
-    stats = {"unpriced": 0, "late_exit_quotes": 0}
+    stats = {"unpriced": 0, "late_exit_quotes": 0, "insufficient_capital": 0, "unresolved_exit": None}
+    equity = rule.capital
+    if sell and not rule.short_margin_per_lot:
+        raise ValueError("A positive margin requirement per lot is required for short options.")
     for j, d in enumerate(day_idx):
         i = book.pos[mk.days[d].date()]
         is_exp = book.expiries[i][0] == book.days[i]
@@ -413,6 +415,9 @@ def simulate(mk: E.Market, rule: Rule, book: Book, day_idx: np.ndarray, ev: np.n
         k_from, n_tr, n_loss, day_rs = 0, 0, 0, 0.0
         for k in cand:
             if k < k_from or n_tr >= rule.max_trades:
+                continue
+            if not mk.observed[d, k]:
+                stats["unpriced"] += 1
                 continue
             if E.day_stopped(rule, day_rs / qty, day_rs, n_loss):
                 break
@@ -427,8 +432,15 @@ def simulate(mk: E.Market, rule: Rule, book: Book, day_idx: np.ndarray, ev: np.n
             ei, si = pick
             bid, ask = book.path("bid", i, ei, ti, si), book.path("ask", i, ei, ti, si)
             entry = float(bid[k] if sell else ask[k])
+            entry_cost = entry * qty
+            required_capital = rule.short_margin_per_lot * rule.lots if sell else entry_cost
+            entry_fees = float(charges(rule.symbol, 0 if sell else entry_cost, entry_cost if sell else 0))
+            if equity < required_capital + entry_fees:
+                stats["insufficient_capital"] += 1
+                continue
             close = ask if sell else bid                 # the price the position is closed at
-            k_out, idx_px, why, at_open = E.index_exit(mk, rule, d, int(k), sign, sp, tp, tr, k_exit)
+            k_out, _, why, at_open = E.index_exit(mk, rule, d, int(k), sign, sp, tp, tr, k_exit,
+                                                  wait_for_open=False)
             q = k_out if at_open else min(k_out + 1, E.MINUTES - 1)
             exit_k, reason = q, why
             if pstop or ptgt or ptrail:
@@ -452,22 +464,27 @@ def simulate(mk: E.Market, rule: Rule, book: Book, day_idx: np.ndarray, ev: np.n
                     exit_k, reason = k + 1 + first, why_seg[first]
             px, q_used, late = _close_price(close, exit_k)
             if not np.isfinite(px):
-                stats["unpriced"] += 1
-                continue
+                stats["unresolved_exit"] = {
+                    "contract": contract_name(book, i, ei, ti, si),
+                    "trigger_time": E.stamp(mk, d, exit_k).isoformat(sep=" "),
+                }
+                return trades, pnl, stats
             stats["late_exit_quotes"] += late
             buy_px, sell_px = (px, entry) if sell else (entry, px)
             gross = (sell_px - buy_px) * qty
             cost = float(charges(rule.symbol, buy_px * qty, sell_px * qty))
             net = gross - cost
+            equity += net
             day_rs += net
             n_tr += 1
             n_loss += net < 0
-            k_from = (exit_k if exit_k < q else k_out) + 1
+            k_from = q_used + 1
             atm = int(round((mk.o[d, k] - book.strike0[i]) / book.step))
             trades.append({"day": int(d), "k_in": int(k), "k_out": int(q_used), "side": "Long" if sign > 0 else "Short",
                            "contract": ("Sell " if sell else "Buy ") + contract_name(book, i, ei, ti, si),
                            "ei": ei, "ti": ti, "offset": si - atm, "entry_price": entry, "exit_price": px,
-                           "index_in": float(mk.o[d, k]), "index_out": float(mk.o[d, min(q_used, E.MINUTES - 1)]),
+                           "index_in": float(mk.o[d, k]),
+                           "index_out": float(mk.o[d, q_used]) if mk.observed[d, q_used] else None,
                            "spread_in": float(ask[k] - bid[k]), "gross_rs": gross, "charges": cost, "net_rs": net,
                            "premium_pts": (sell_px - buy_px), "exit_reason": reason, "qty": qty})
         pnl[j] = day_rs
@@ -484,14 +501,17 @@ def random_entries(mk: E.Market, rule: Rule, book: Book, trades: list[dict], day
     sell = opt.get("mode") == "sell"
     rng = np.random.default_rng(seed)
     bi = np.array([book.pos[mk.days[d].date()] for d in days])
-    ei_day = np.array([max(expiry_index(book, i, opt), 0) for i in bi])
+    ei_day = np.array([expiry_index(book, i, opt) for i in bi])
     total = np.zeros(n)
     count = np.zeros(n)
     for t in trades:
         pick = rng.integers(0, len(days), n)
         dd, ii, ee = days[pick], bi[pick], ei_day[pick]
-        si = np.round((mk.o[dd, t["k_in"]] - book.strike0[ii]) / book.step).astype(int) + t["offset"]
-        ok = (si >= 0) & (si < NS)
+        spot = mk.o[dd, t["k_in"]]
+        ok = (ee >= 0) & np.isfinite(spot)
+        ee = np.maximum(ee, 0)
+        si = np.round(np.where(ok, (spot - book.strike0[ii]) / book.step, 0)).astype(int) + t["offset"]
+        ok &= (si >= 0) & (si < NS)
         si = np.clip(si, 0, NS - 1)
         b_in, a_in = book.bid[ii, ee, t["ti"], si, t["k_in"]] / SCALE, book.ask[ii, ee, t["ti"], si, t["k_in"]] / SCALE
         b_out, a_out = book.bid[ii, ee, t["ti"], si, t["k_out"]] / SCALE, book.ask[ii, ee, t["ti"], si, t["k_out"]] / SCALE
@@ -501,11 +521,15 @@ def random_entries(mk: E.Market, rule: Rule, book: Book, trades: list[dict], day
         net = (sell_px - buy_px) * q - charges(rule.symbol, buy_px * q, sell_px * q)
         total += np.where(ok, net, 0.0)
         count += ok
-    rand = total / np.maximum(count, 1)
+    complete = count == len(trades)
+    if complete.sum() < 100:
+        return None
+    rand = total[complete] / count[complete]
     own = float(np.mean([t["net_rs"] for t in trades]))
     return {"trades": len(trades), "actual_avg_trade_rs": own, "random_median_rs": float(np.median(rand)),
             "random_p05_rs": float(np.percentile(rand, 5)), "random_p95_rs": float(np.percentile(rand, 95)),
-            "percentile": float((rand < own).mean() * 100), "p_value": float((rand >= own).mean()), "samples": n,
+            "percentile": float((rand < own).mean() * 100), "p_value": float((rand >= own).mean()),
+            "samples": int(complete.sum()),
             # the shared tile shows these as % a trade: here, of the average premium paid
             "actual_avg_trade": own / float(np.mean([t["entry_price"] * t["qty"] for t in trades])) * 100,
             "random_median": float(np.median(rand)) / float(np.mean([t["entry_price"] * t["qty"] for t in trades])) * 100}

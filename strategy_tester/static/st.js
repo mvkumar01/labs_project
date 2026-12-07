@@ -296,15 +296,51 @@
   function showError(msg) {
     $("#results").innerHTML = `<div class="card error-card fade-in"><h3>Couldn't run that</h3><p>${esc(msg)}</p></div>`;
   }
-  async function run(prompt) {
+  function showPreview(resp, prompt) {
+    const spec = resp.spec;
+    const rule = spec.rule;
+    const readValue = (value) => Array.isArray(value) ? value.map(readValue).join(", ")
+      : typeof value === "object" && value !== null ? params(value) : value;
+    const params = (items) => Object.entries(items || {})
+      .filter(([, value]) => value != null && (!Array.isArray(value) || value.length))
+      .map(([key, value]) => `${key.replaceAll("_", " ")} ${readValue(value)}`)
+      .join(" · ");
+    const rules = rule ? [
+      rule.option ? `Option · ${params(rule.option)}` : "Index",
+      `Entry · ${rule.side} · ${params(rule.entry)}`,
+      `Exit by ${rule.exit_time || "15:25"} IST`,
+      params({ stop_index_points: rule.stop_pts, target_index_points: rule.target_pts, trail_index_points: rule.trail_pts,
+        trail_activation_points: rule.trail_after_pts, max_trades_per_day: rule.max_trades, lots: rule.lots,
+        daily_loss_points: rule.day_loss_pts, daily_loss_rupees: rule.day_loss_rs, daily_target_rupees: rule.day_target_rs,
+        max_losing_trades: rule.max_losses, short_margin_per_lot: rule.short_margin_per_lot }),
+      ...rule.filters.map((filter) => `Filter · ${params(filter)}`),
+    ] : (spec.strategies || []).map(({ key, params: p }) =>
+      `${key.replaceAll("_", " ")}${Object.keys(p || {}).length ? ` · ${params(p)}` : ""}`);
+    $("#results").innerHTML = `
+      <div class="card fade-in">
+        <div class="card-title"><span>Review before running</span></div>
+        <p>${esc(spec.symbols.join(", "))} · ${esc(spec.interval)} · ${esc(spec.start || "Earliest available")} to ${esc(spec.end || "Latest available")}</p>
+        ${rules.length ? `<ul>${rules.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>` : ""}
+        ${params(spec.config) ? `<p>${esc(params(spec.config))}</p>` : ""}
+        ${(spec.notes || []).length ? `<ul>${spec.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
+        <button class="chip-btn" type="button" id="confirmRun">Run this ${spec.intent === "analyze" ? "analysis" : "backtest"}</button>
+      </div>`;
+    $("#confirmRun").addEventListener("click", () => run(prompt, resp.confirmation));
+  }
+
+  async function run(prompt, confirmation = null) {
     prompt = (prompt || "").trim();
     if (!prompt || state.busy) return;
     state.busy = true; $("#sendBtn").disabled = true;
     pushHistory(prompt);
     const stop = showLoading();
     try {
-      const resp = await api("/api/query", { prompt });
+      const resp = await api("/api/query", confirmation ? { confirmation } : { prompt, preview: true });
       stop();
+      if (resp.intent === "preview") {
+        showPreview(resp, prompt);
+        return;
+      }
       state.compare = resp.intent === "compare" ? resp : null;
       render(resp);
     } catch (e) { stop(); showError(e.message); }
@@ -313,7 +349,7 @@
   async function drill(r) {
     const stop = showLoading();
     try {
-      const resp = await api("/api/backtest", { symbol: r.symbol, strategy: r.strategy, params: r.params, start: r.period.start, end: r.period.end, interval: r.interval, config: r.config });
+      const resp = await api("/api/backtest", { detail_token: r.detail_token });
       stop(); render(resp, { back: true });
       host.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) { stop(); showError(e.message); }
@@ -327,6 +363,38 @@
       if (resp.intent === "analyze") resp.results.forEach((r, i) => renderAnalysis(out, r, resp, i));
       else if (resp.intent === "compare") renderCompare(out, resp);
       else renderBacktest(out, resp.results[0], resp, opts);
+        const actions = document.createElement("p");
+        const stress = resp.results?.length === 1 && resp.results[0].execution_sensitivity;
+        if (stress) {
+          const note = document.createElement("p");
+          note.textContent = "Total return with double modeled fees and slippage: " +
+            pct(stress.double_cost_return_pct, 1, true) + ". With signal changes executed one extra bar later: " +
+            pct(stress.extra_bar_signal_delay_return_pct, 1, true) + ".";
+          out.prepend(note);
+        }
+        if (resp.run) {
+          const link = document.createElement("a");
+          const url = new URL(location.pathname, location.origin);
+          url.hash = "run=" + resp.run.id;
+          link.href = url.href;
+          link.textContent = "Saved result link";
+          actions.append(link, " · Anyone with this link can view the result. ");
+        } else if (resp.archive_unavailable) {
+          actions.append("Result storage is unavailable. ");
+        }
+        const download = document.createElement("button");
+        download.type = "button";
+        download.textContent = "Download result JSON";
+        download.onclick = () => {
+          const blob = new Blob([JSON.stringify(resp, null, 2)], { type: "application/json" });
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = "assessment-" + (resp.run?.id || "export") + ".json";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        };
+        actions.append(download);
+        out.prepend(actions);
     };
     state.rerender = go;
     go();
@@ -366,15 +434,17 @@
   function commentaryCard(text) {
     return text ? `<div class="card fade-in"><div class="card-title"><span>Analyst commentary</span><span class="ai-badge">${ICON.spark} Written by Claude</span></div><div class="commentary">${markdown(text)}</div></div>` : "";
   }
-  function verdictBlock(v, { label, score, summary, pros, cons, prosTitle = "Strengths", consTitle = "Weaknesses" }) {
+  function verdictBlock(v, { label, score, summary, pros, cons, evidence, prosTitle = "Strengths", consTitle = "Weaknesses" }) {
     const [vc, ic] = VERDICT[label] || ["v-neutral", "warn"];
     return `
       <div class="card fade-in ${vc}">
         <div class="verdict">
-          <div class="ring" style="--p:${score ?? 0}"><div class="ring-inner"><div class="ring-score">${score ?? "–"}</div><div class="ring-of">/ 100</div></div></div>
+          ${score == null ? "" : `<div class="ring" style="--p:${score}"><div class="ring-inner"><div class="ring-score">${score}</div><div class="ring-of">/ 100</div></div></div>`}
           <div>
             <div class="v-label">${ICON[ic]}${esc(label)}</div>
             <p class="v-summary">${esc(summary)}</p>
+            ${evidence ? `<p class="hint">${int(evidence.completed_trades)} completed trades · ${int(evidence.trade_days)} distinct entry days</p>
+              <p class="hint">Best trade share of winning P&amp;L ${pct(evidence.best_trade_share_pct, 1)} · best month share of positive months’ P&amp;L ${pct(evidence.best_month_share_pct, 1)}${evidence.best_month ? ` (${esc(evidence.best_month)})` : ""}</p>` : ""}
           </div>
         </div>
         ${(pros?.length || cons?.length) ? `<div class="proscons">
@@ -403,7 +473,7 @@
         ${[...(r.notes || []), r.data_source].filter(Boolean).length ? `<div class="notes">${[...(r.notes || []), r.data_source].filter(Boolean).map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
       </div>`);
     if (r.verdict && r.verdict.label !== "Benchmark") {
-      html.push(verdictBlock(null, { label: r.verdict.label, score: r.verdict.score, summary: r.verdict.summary, pros: r.verdict.pros, cons: r.verdict.cons }));
+      html.push(verdictBlock(null, { label: r.verdict.label, score: r.verdict.score, summary: r.verdict.summary, pros: r.verdict.pros, cons: r.verdict.cons, evidence: r.trade_evidence }));
     }
     const d = (a, bb, better = "higher") => {
       if (!isNum(a) || !isNum(bb)) return "";
@@ -449,12 +519,18 @@
     const eq = makeChart($("#eqChart"), { intraday, money: sym });
     const sEq = eq.addLineSeries(lineOpts(s1)); sEq.setData(r.series.equity);
     const sBh = eq.addLineSeries(lineOpts(bench, { lineWidth: 1.5, lineStyle: LWC.LineStyle.Dashed })); sBh.setData(r.series.benchmark);
-    eq.timeScale().fitContent();
-    const mfmt = (v) => money(v, sym);
-    hoverLegend(eq, $("#eqLegend"), [
+    const wfColor = SERIES()[2];
+    const eqItems = [
       { label: "Strategy", color: s1, series: sEq, data: r.series.equity },
       { label: bhl, color: bench, series: sBh, data: r.series.benchmark, dash: true },
-    ], mfmt);
+    ];
+    if (r.series.walk_forward?.length) {
+      const wfEq = eq.addLineSeries(lineOpts(wfColor));
+      wfEq.setData(r.series.walk_forward);
+      eqItems.push({ label: "Walk-forward", color: wfColor, series: wfEq, data: r.series.walk_forward });
+    }
+    eq.timeScale().fitContent();
+    hoverLegend(eq, $("#eqLegend"), eqItems, (v) => money(v, sym));
     scaleToggle($("#scaleSeg"), eq, wideRange(r.series.equity, r.series.benchmark));
 
     const dd =makeChart($("#ddChart"), { intraday, percent: true });
@@ -462,11 +538,17 @@
     sDd.setData(r.series.drawdown);
     const sBdd = dd.addLineSeries(lineOpts(bench, { lineWidth: 1, lineStyle: LWC.LineStyle.Dashed }));
     sBdd.setData(r.series.benchmark_drawdown);
-    dd.timeScale().fitContent();
-    hoverLegend(dd, $("#ddLegend"), [
+    const ddItems = [
       { label: "Strategy", color: s1, series: sDd, data: r.series.drawdown },
       { label: bhl, color: bench, series: sBdd, data: r.series.benchmark_drawdown, dash: true },
-    ], (v) => pct(v, 1));
+    ];
+    if (r.series.walk_forward_drawdown?.length) {
+      const wfDd = dd.addLineSeries(lineOpts(wfColor));
+      wfDd.setData(r.series.walk_forward_drawdown);
+      ddItems.push({ label: "Walk-forward", color: wfColor, series: wfDd, data: r.series.walk_forward_drawdown });
+    }
+    dd.timeScale().fitContent();
+    hoverLegend(dd, $("#ddLegend"), ddItems, (v) => pct(v, 1));
     syncCharts(eq, dd);
 
     const px = makeChart($("#pxChart"), { intraday });
@@ -548,24 +630,24 @@
     const parts = [];
     if (wf) {
       const rows = wf.folds.map((f) => `<tr><td class="num">${esc(f.test_start)} → ${esc(f.test_end)}</td><td>${esc(Object.entries(f.params).map(([k, x]) => `${k} ${x}`).join(", "))}</td>
-        <td class="n">${num(f.train_sharpe)}</td><td class="n ${cls(f.test_return)}">${pct(f.test_return, 1, true)}</td><td class="n ${cls(f.bh_return)}">${pct(f.bh_return, 1, true)}</td></tr>`).join("");
+        <td class="n">${num(f.train_sharpe)}</td><td class="n">${int(f.test_trades)} / ${int(f.test_trade_days)}</td><td class="n ${cls(f.test_return)}">${pct(f.test_return, 1, true)}</td><td class="n ${cls(f.bh_return)}">${pct(f.bh_return, 1, true)}</td></tr>`).join("");
       parts.push(`<div class="card-title" style="margin-bottom:8px"><span>Walk-forward <span class="hint">· settings picked on the previous ${isNum(wf.train_bars) ? wf.train_bars + " bars" : esc(wf.train_bars)} only, then traded on the next ${isNum(wf.test_bars) ? wf.test_bars + " unseen bars" : "unseen " + esc(wf.test_bars)}</span></span></div>
-        <div class="split-row">${box("Unseen periods, chained", `${pct(wf.oos.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos.sharpe)} · max DD ${pct(wf.oos.max_drawdown, 1)}`, !(wf.oos.sharpe > 0))}
+        <div class="split-row">${box(r.mode === "intraday" ? "Unseen periods, fixed capital" : "Unseen periods, compounded", `${pct(wf.oos.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos.sharpe)} · max DD ${pct(wf.oos.max_drawdown, 1)}`, !(wf.oos.sharpe > 0))}
         ${box(`${bhs}, same periods`, `${pct(wf.oos_benchmark.cagr, 1, true)}`, ` a year · Sharpe ${num(wf.oos_benchmark.sharpe)}`, false)}</div>
         <div class="hint" style="margin:-6px 0 8px">${wf.folds_positive}/${wf.folds.length} periods positive · ${wf.folds_beat_bh}/${wf.folds.length} beat ${bhs.toLowerCase()} · the same settings were picked ${Math.round(wf.param_stability)}% of the time</div>
-        <div class="table-wrap"><table><thead><tr><th>Unseen period</th><th>Settings picked</th><th class="n">Train Sharpe</th><th class="n">Result</th><th class="n">${r.benchmark_label ? "Open→close" : "B&amp;H"}</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+        <div class="table-wrap"><table><thead><tr><th>Unseen period</th><th>Settings picked</th><th class="n">Train Sharpe</th><th class="n">Closed trades / entry days</th><th class="n">Result</th><th class="n">${r.benchmark_label ? "Open→close" : "B&amp;H"}</th></tr></thead><tbody>${rows}</tbody></table></div>`);
     }
     const tiles = [];
     if (rnd) tiles.push(box("Timing vs random entries", `beat ${Math.round(rnd.percentile)}%`,
       ` of ${rnd.samples} random sets · avg trade ${pct(rnd.actual_avg_trade, 2, true)} vs ${pct(rnd.random_median, 2, true)}`, rnd.p_value > 0.2));
-    if (conf) tiles.push(box(conf.trials > 1 ? `Likely real (best of ${conf.trials})` : "Likely real", `${Math.round(conf.probability)}%`,
+    if (conf) tiles.push(box(conf.trials > 1 ? `Sharpe confidence (${conf.trials} trials)` : "Sharpe confidence", `${Math.round(conf.probability)}%`,
       ` chance the true Sharpe is above ${conf.trials > 1 ? num(conf.hurdle_sharpe) + " (luck hurdle)" : "zero"}`, conf.probability < 80));
     if (mon && mon.positive_months != null) tiles.push(box("Monthly stability", `${Math.round(mon.positive_months)}%`,
       `${mon.invested_months != null && mon.invested_months < mon.months ? ` of the ${mon.invested_months} months with a position` : ` of ${mon.months} months`} positive · worst ${pct(mon.worst_month, 1)} · ${mon.positive_years}/${mon.years} years up`, mon.positive_months < 45));
     if (bs) tiles.push(box("90% range (resampled months)", `${pct(bs.cagr_p05, 1, true)} … ${pct(bs.cagr_p95, 1, true)}`,
       ` a year · Sharpe ${num(bs.sharpe_p05)} … ${num(bs.sharpe_p95)}`, bs.cagr_p05 < 0));
-    if (sp) tiles.push(box(`Most recent 30% · after ${sp.split_date}`, num(sp.out_of_sample.sharpe), ` Sharpe · earlier 70%: ${num(sp.in_sample.sharpe)}`, !(sp.out_of_sample.sharpe > 0)));
-    if (tiles.length) parts.push(`<div class="card-title" style="margin:14px 0 8px"><span>Is the edge real?</span></div><div class="split-row">${tiles.join("")}</div>`);
+    if (sp?.out_of_sample) tiles.push(box(`Most recent 30% · after ${sp.split_date}`, num(sp.out_of_sample.sharpe), ` Sharpe · earlier 70%: ${num(sp.in_sample.sharpe)}`, !(sp.out_of_sample.sharpe > 0)));
+    if (tiles.length) parts.push(`<div class="card-title" style="margin:14px 0 8px"><span>Validation checks</span></div><div class="split-row">${tiles.join("")}</div>`);
     if (s) parts.push(`<div class="card-title" style="margin-bottom:8px"><span>Parameter sensitivity <span class="hint">· Sharpe ratio across nearby settings${isNum(s.stability) ? ` · ${Math.round(s.stability)}% hold up` : ""}</span></span></div><div id="sensHeat"></div>`);
     return `<div class="card fade-in">
       <div class="card-title"><span>Validation</span><span class="hint">Would it have worked without hindsight?</span></div>
@@ -635,7 +717,7 @@
     html.push(`<div class="card fade-in">
       <div class="r-kicker">${[...new Set(rs.map((r) => r.asset_class))].map(assetPill).join("")}<span>${INTERVALS[first.interval] || ""}</span><span>·</span><span class="num">${first.period.start} → ${first.period.end}</span>${parserPill(spec)}</div>
       <h2 class="r-title">${esc(title)}${oneSymbol ? ` <span class="sym">${esc(first.symbol)}</span>` : ""}</h2>
-      <div class="r-sub">Ranked by Sharpe ratio over the whole period - the top row is partly luck when many strategies are tried; "Likely real" allows for that. <b>${esc(best.strategy_name)}</b>${oneSymbol ? "" : ` on <b>${esc(best.name)}</b>`} came out on top, and ${bhBeat} of ${rs.length} beat buy &amp; hold on risk-adjusted return. Click any row for the full report.</div>
+      <div class="r-sub">Ranked by in-sample Sharpe. Sharpe confidence accounts for selecting across the comparison trials. <b>${esc(best.strategy_name)}</b>${oneSymbol ? "" : ` on <b>${esc(best.name)}</b>`} came out on top, and ${bhBeat} of ${rs.length} beat buy &amp; hold on risk-adjusted return. Click any row for the full report.</div>
       ${specChips(spec, { config: first.config, symbol: first.symbol })}
       ${(resp.errors || []).length ? `<div class="notes">${resp.errors.map((e) => `<div>Skipped: ${esc(e)}</div>`).join("")}</div>` : ""}
     </div>`);
@@ -697,7 +779,7 @@
       <div>
         <div class="r-kicker">${assetPill(r.asset_class)}${f.sector ? `<span>${esc(f.sector)}</span><span>·</span><span>${esc(f.industry || "")}</span>` : ""}${parserPill(resp.spec)}</div>
         <h2 class="r-title">${esc(r.name)} <span class="sym">${esc(sym)}</span></h2>
-        <div class="r-sub">Investment scorecard based on trend, momentum, risk and track record${r.asset_class === "equity" ? ", plus valuation and business quality" : ""}. Data to ${st.date}.${r.data_source ? " " + esc(r.data_source) : ""}</div>
+        <div class="r-sub">Investment scorecard. Price history ${esc(st.history_start)} to ${esc(st.date)}.${r.data_source ? " " + esc(r.data_source) : ""}</div>
         ${idx === 0 && (resp.spec?.notes || []).length ? `<div class="notes">${resp.spec.notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
       </div>
       <div class="price-head"><div class="price-big">${currency(sym)}${priceFmt(st.price)}</div><div class="${cls(st.change_1d)}" style="font-weight:600">${pct(st.change_1d, 2, true)} today</div></div>
@@ -706,7 +788,9 @@
     const stat = (l, v, c = "") => `<div class="stat"><div class="l">${l}</div><div class="v ${c}">${v}</div></div>`;
     const rp = isNum(st.range_position_52w) ? Math.max(0, Math.min(100, st.range_position_52w)) : null;
     html.push(`<div class="grid-2">
-      <div class="card fade-in"><div class="card-title"><span>Factor scores</span><span class="hint">0–100, higher is better</span></div>
+      <div class="card fade-in"><div class="card-title"><span>Factor scores</span><span class="hint">${r.factor_coverage ? `${int(r.factor_coverage.weight_pct)}% of factor weight available` : "0–100, higher is better"}</span></div>
+        ${r.factor_coverage?.missing.length ? `<p class="hint">Unavailable factors: ${esc(r.factor_coverage.missing.join(", "))}.</p>` : ""}
+        ${r.calibration?.scope ? `<p class="hint">${esc(r.calibration.scope)}</p>` : ""}
         ${r.factors.map((x) => `<div class="factor"><div class="factor-name">${esc(x.name)}</div><div class="bar-track"><div class="bar-fill" style="width:${x.score}%;background:${scoreColor(x.score)}"></div></div><div class="factor-score">${x.score}</div><div class="factor-detail">${esc(x.detail)}</div></div>`).join("")}
       </div>
       <div class="card fade-in"><div class="card-title"><span>Performance &amp; risk</span></div>
@@ -723,9 +807,9 @@
     html.push(`<div class="card fade-in"><div class="card-title"><span>Price · last 5 years</span></div><div class="legend" id="${id}pxL"></div><div class="chart lg" id="${id}px"></div></div>`);
     const fit = r.strategy_fit || [];
     html.push(`<div class="grid-3-2">
-      <div class="card fade-in"><div class="card-title"><span>Which approach has worked here?</span><span class="hint">last 10 years, ranked by Sharpe</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Approach</th><th class="n">CAGR</th><th class="n">Sharpe</th><th class="n">Max DD</th><th class="n">In market</th></tr></thead><tbody>
-        ${fit.map((x, i) => `<tr><td><div class="name-cell"><span class="sw" style="background:${SERIES()[i % 8]}"></span><span class="t">${esc(x.name)}</span></div></td><td class="n ${cls(x.cagr)}">${pct(x.cagr, 1, true)}</td><td class="n"><b>${num(x.sharpe)}</b></td><td class="n neg">${pct(x.max_drawdown, 1)}</td><td class="n">${pct(x.exposure, 0)}</td></tr>`).join("")}
+      <div class="card fade-in"><div class="card-title"><span>Historical strategy results</span><span class="hint">ranked by in-sample Sharpe</span></div>
+        <div class="table-wrap"><table><thead><tr><th>Approach</th><th>Test period</th><th class="n">CAGR</th><th class="n">Sharpe</th><th class="n">Max DD</th><th class="n">In market</th></tr></thead><tbody>
+        ${fit.map((x, i) => `<tr><td><div class="name-cell"><span class="sw" style="background:${SERIES()[i % 8]}"></span><span class="t">${esc(x.name)}</span></div></td><td>${x.period ? `${esc(x.period.start)} to ${esc(x.period.end)}` : "–"}</td><td class="n ${cls(x.cagr)}">${pct(x.cagr, 1, true)}</td><td class="n"><b>${num(x.sharpe)}</b></td><td class="n neg">${pct(x.max_drawdown, 1)}</td><td class="n">${pct(x.exposure, 0)}</td></tr>`).join("")}
         </tbody></table></div></div>
       <div class="card fade-in"><div class="card-title"><span>Growth of ${money(100000, sym)}</span></div><div class="legend" id="${id}fitL"></div><div class="chart" id="${id}fit"></div></div>
     </div>`);
@@ -774,5 +858,11 @@
   ta.focus();
   // Shareable links: /?q=your+prompt runs the prompt on load
   const q = new URLSearchParams(location.search).get("q");
-  if (q) { ta.value = q; autosize(); run(q); }
+  const savedId = new URLSearchParams(location.hash.slice(1)).get("run");
+  if (savedId) {
+    api("/api/runs/" + encodeURIComponent(savedId)).then(resp => {
+      state.compare = resp.intent === "compare" ? resp : null;
+      render(resp);
+    }).catch(e => showError(e.message));
+  } else if (q) { ta.value = q; autosize(); run(q); }
 })();
