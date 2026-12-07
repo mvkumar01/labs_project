@@ -96,7 +96,7 @@ def analyze(ticker: str) -> dict:
         mom = _clip(50 + (0.5 * r6 + 0.5 * r12) * 1.5)
         detail = f"6-month return {r6:+.1f}%, 12-month {r12:+.1f}%."
         if stats["rsi14"] and stats["rsi14"] > 75:
-            mom = _clip(mom - 10); detail += f" RSI {stats['rsi14']:.0f} is overbought,."
+            mom = _clip(mom - 10); detail += f" RSI {stats['rsi14']:.0f} is overbought."
         elif stats["rsi14"] and stats["rsi14"] < 25:
             detail += f" RSI {stats['rsi14']:.0f} is deeply oversold."
         factors.append({"name": "Momentum", "score": mom, "weight": 1.0, "detail": detail})

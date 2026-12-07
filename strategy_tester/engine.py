@@ -235,6 +235,7 @@ def perf_metrics(equity: pd.Series, capital: float, trades: list[dict] | None = 
         "best_day": rets.max() * 100 if len(rets) else None, "worst_day": rets.min() * 100 if len(rets) else None,
     }
     if trades is not None:
+        trades = [trade for trade in trades if not trade.get("open")]
         r = np.array([t["return_pct"] for t in trades]) if trades else np.array([])
         pnl = np.array([t["pnl"] for t in trades]) if trades else np.array([])
         wins, losses = pnl[pnl > 0], pnl[pnl <= 0]

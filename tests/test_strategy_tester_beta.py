@@ -234,6 +234,7 @@ def test_daily_ledger_reconciles_cash_slippage_fees_and_open_mark():
     assert result.equity.tolist() == pytest.approx([505 + first_units * 100, cash_after_close, final])
     assert sum(t["pnl"] for t in result.trades) + cfg.capital == pytest.approx(final)
     assert result.trades[-1]["open"]
+    assert daily.perf_metrics(result.equity, cfg.capital, result.trades)["trades"] == 1
 
 
 def test_intraday_ledger_reconciles_round_trip_cost_and_fixed_capital(monkeypatch):
