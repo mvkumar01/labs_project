@@ -197,5 +197,136 @@ def view(adapter, user_id: str, conn_id: str, cache: dict):
         v._token_cache = dict(adapter._token_cache)
     if hasattr(adapter, "net_positions"):
         v.get_position = types.MethodType(lambda self: slot_position(self, user_id, conn_id), v)
+    if hasattr(adapter, "available_funds"):
+        account_funds = v.available_funds              # bound to the view: same broker session
+        v.available_funds = lambda: funds_share(user_id, conn_id, account_funds())
     cache[key] = v
     return v
+
+
+# ── Step 3: the account layer - capital %, priority, account loss cap ──────────────────────────────────────────
+PCT_KEY, PRIORITY_KEY, INTENT_KEY = "capital_pct", "slot_priority", "entry_intent"
+ACCOUNT_LOSS_KEY = "account_loss_cap"          # on the connection's own id; 0 or unset = no account cap
+INTENT_TTL_S, WAIT_MAX_S, GRACE_S, POLL_S = 60.0, 15.0, 0.3, 0.25
+_claimed: set = set()
+
+
+def _cfg(user_id: str, conn_id: str, key: str, conn=None):
+    with _live_conn(conn) as c:
+        row = c.execute("SELECT value FROM live_config WHERE user_id=? AND conn_id=? AND key=?",
+                        (user_id, conn_id, key)).fetchone()
+    return row[0] if row else None
+
+
+def _set(user_id: str, conn_id: str, key: str, value, conn=None) -> None:
+    from live.live_service import set_config
+    set_config(user_id, conn_id, key, value, conn)
+
+
+def capital_pct(user_id: str, conn_id: str, conn=None) -> float | None:
+    """The slot's share of the account's live free funds in percent (0 < pct <= 100), or None = all of it."""
+    try:
+        pct = float(_cfg(user_id, conn_id, PCT_KEY, conn) or 0)
+    except (TypeError, ValueError):
+        return None
+    return pct if 0 < pct <= 100 else None
+
+
+def funds_share(user_id: str, conn_id: str, funds, conn=None):
+    """What a slot may size an entry on: its % of the account's live free funds (the broker's free funds already
+    exclude the premium of trades that are in, so an open trade shrinks the next entry). No % set: all of it."""
+    pct = capital_pct(user_id, conn_id, conn)
+    if funds is None or pct is None:
+        return funds
+    return float(funds) * pct / 100.0
+
+
+def validate_pcts(user_id: str, conn_id: str, pcts: dict, conn=None) -> None:
+    """Refuse a set of slot percentages over 100% in total for the account ({slot_id: pct}; others keep theirs)."""
+    total = 0.0
+    for sid in list_slots(user_id, conn_id, conn):
+        p = pcts.get(sid, capital_pct(user_id, sid, conn))
+        if p is not None:
+            p = float(p)
+            if not 0 <= p <= 100:
+                raise SlotError("A capital share is between 0 and 100%")
+            total += p
+    if total > 100.0 + 1e-9:
+        raise SlotError(f"The strategies' capital shares add up to {total:g}%, over 100%")
+
+
+def priority(user_id: str, conn_id: str, conn=None) -> int:
+    """1 = highest. Unset: the slot's place in the account's list (the connection's own strategy first)."""
+    try:
+        p = int(_cfg(user_id, conn_id, PRIORITY_KEY, conn) or 0)
+    except (TypeError, ValueError):
+        p = 0
+    if p >= 1:
+        return p
+    ids = list_slots(user_id, conn_id, conn)
+    return ids.index(conn_id) + 1 if conn_id in ids else len(ids) + 1
+
+
+def _intent_active(user_id: str, conn_id: str, now: float, conn=None) -> bool:
+    try:
+        ts = float(_cfg(user_id, conn_id, INTENT_KEY, conn) or 0)
+    except (TypeError, ValueError):
+        return False
+    return ts > 0 and now - ts < INTENT_TTL_S
+
+
+def claim_entry_turn(user_id: str, conn_id: str, *, dry_run: bool = False, sleep=None, clock=None) -> float:
+    """Call right before a LIVE entry is sized. Marks this slot's entry as in flight; a slot that is not the
+    account's top priority then waits (up to WAIT_MAX_S) while a higher-priority slot's entry is in flight, so it
+    sizes on the funds that entry left. Returns the seconds waited (0: no wait; size as usual). The runner loop
+    releases the turn after the slot's cycle (release_entry_turn). One strategy on the account, or a dry run:
+    no-op."""
+    import time
+    sleep, clock = sleep or time.sleep, clock or time.time
+    if dry_run or not has_named_slots(user_id, conn_id):
+        return 0.0
+    _set(user_id, conn_id, INTENT_KEY, f"{clock():.3f}")
+    _claimed.add((user_id, conn_id))
+    mine = priority(user_id, conn_id)
+    above = [s for s in list_slots(user_id, conn_id) if s != conn_id and priority(user_id, s) < mine]
+    if not above:
+        return 0.0
+    sleep(GRACE_S)
+    waited = GRACE_S
+    while waited < WAIT_MAX_S and any(_intent_active(user_id, s, clock()) for s in above):
+        sleep(POLL_S)
+        waited += POLL_S
+    return waited
+
+
+def release_entry_turn(user_id: str, conn_id: str) -> None:
+    """Clear this process's in-flight entry mark for the slot, if it set one. Safe to call every cycle."""
+    if (user_id, conn_id) in _claimed:
+        _claimed.discard((user_id, conn_id))
+        _set(user_id, conn_id, INTENT_KEY, "")
+
+
+def account_loss_ok(user_id: str, conn_id: str, dry_run: bool = False, conn=None) -> bool:
+    """False once today's realized P&L of all the account's slots together is at or below -account cap (set on the
+    connection's own id). No cap set: True."""
+    try:
+        cap = abs(float(_cfg(user_id, base_conn(conn_id), ACCOUNT_LOSS_KEY, conn) or 0))
+    except (TypeError, ValueError):
+        cap = 0.0
+    if cap <= 0:
+        return True
+    from live.live_service import today_ist_iso
+    col = "realized_pnl_dry" if dry_run else "realized_pnl"
+    with _live_conn(conn) as c:
+        row = c.execute(f"SELECT COALESCE(SUM({col}), 0) FROM live_day_pnl WHERE user_id=? AND trade_date=? AND "
+                        + family_sql(), (user_id, today_ist_iso(), *family_args(conn_id))).fetchone()
+    return float(row[0] or 0) > -cap
+
+
+def account_mismatches(account_adapter, user_id: str, conn_id: str, conn=None) -> list[dict]:
+    """Contracts where the broker's net quantity differs from the sum the account's slots hold OPEN (real positions).
+    For the status page; never blocks anything. A broker read failure raises."""
+    broker = {p.symbol: int(p.qty or 0) for p in account_adapter.net_positions()}
+    held = open_holdings(user_id, conn_id, conn=conn)
+    return [{"symbol": s, "broker_qty": broker.get(s, 0), "slots_qty": held.get(s, 0)}
+            for s in sorted(set(broker) | set(held)) if broker.get(s, 0) != held.get(s, 0)]

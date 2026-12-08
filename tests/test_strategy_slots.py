@@ -182,3 +182,91 @@ def test_slot_sees_only_its_share_of_the_broker_position(db):
     # the broker flat: every slot flat
     acct.rows[:] = []
     assert v0.get_position().qty == v1.get_position().qty == 0
+
+
+# ── Step 3: capital %, priority, account loss cap and kill switch, account reconcile ─────────────────────────────
+from live import live_executor as ex
+
+
+def test_capital_share_of_live_free_funds(db):
+    slots.add_slot(USER, BASE, "omega")
+    adapters = {}
+    v0 = lr._ensure_connected_adapter(USER, BASE, adapters=adapters, adapter_factory=FakeAdapter)
+    v1 = lr._ensure_connected_adapter(USER, OMEGA, adapters=adapters, adapter_factory=FakeAdapter)
+    assert v0.available_funds() == v1.available_funds() == 500000.0       # no share set: all of it
+    svc.set_config(USER, OMEGA, slots.PCT_KEY, "30")
+    assert v1.available_funds() == 150000.0 and v0.available_funds() == 500000.0
+    slots.validate_pcts(USER, BASE, {BASE: 70})
+    with pytest.raises(slots.SlotError, match="over 100%"):
+        slots.validate_pcts(USER, BASE, {BASE: 71})
+
+
+def test_priority_order_and_turns(db):
+    slots.add_slot(USER, BASE, "omega")
+    assert (slots.priority(USER, BASE), slots.priority(USER, OMEGA)) == (1, 2)
+    svc.set_config(USER, OMEGA, slots.PRIORITY_KEY, "1")
+    svc.set_config(USER, BASE, slots.PRIORITY_KEY, "2")
+    t = [1000.0]
+    naps = []
+
+    def sleep(s):
+        naps.append(s)
+        t[0] += s
+        if len(naps) == 4:                       # the higher slot's order comes back: its turn is released
+            slots.release_entry_turn(USER, OMEGA)
+
+    clock = lambda: t[0]
+    # the top-priority slot never waits
+    assert slots.claim_entry_turn(USER, OMEGA, sleep=sleep, clock=clock) == 0.0 and naps == []
+    # the lower slot waits while the higher one's entry is in flight, then goes
+    waited = slots.claim_entry_turn(USER, BASE, sleep=sleep, clock=clock)
+    assert waited == pytest.approx(slots.GRACE_S + 3 * slots.POLL_S)
+    slots.release_entry_turn(USER, BASE)
+    # nothing in flight above: only the short grace
+    naps.clear()
+    assert slots.claim_entry_turn(USER, BASE, sleep=sleep, clock=clock) == slots.GRACE_S
+    slots.release_entry_turn(USER, BASE)
+    # a stuck mark expires, and the wait is capped
+    svc.set_config(USER, OMEGA, slots.INTENT_KEY, f"{t[0] - slots.INTENT_TTL_S - 1:.3f}")
+    assert slots.claim_entry_turn(USER, BASE, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=clock) == slots.GRACE_S
+    svc.set_config(USER, OMEGA, slots.INTENT_KEY, f"{t[0]:.3f}")
+    assert slots.claim_entry_turn(USER, BASE, sleep=lambda s: None, clock=clock) >= slots.WAIT_MAX_S
+    # dry runs and single-strategy accounts never wait or mark
+    assert slots.claim_entry_turn(USER, BASE, dry_run=True, sleep=sleep, clock=clock) == 0.0
+
+
+def test_single_strategy_account_never_marks_a_turn(db):
+    assert slots.claim_entry_turn(USER, BASE, sleep=lambda s: 1 / 0) == 0.0
+    assert svc.get_config(USER, BASE, slots.INTENT_KEY) in (None, "")
+
+
+def test_account_loss_cap_and_kill_switch(db):
+    slots.add_slot(USER, BASE, "omega")
+    day = svc.today_ist_iso()
+    with contextlib.closing(live_db.get_live_conn()) as c, c:
+        for cid, pnl in ((BASE, -6000.0), (OMEGA, -5000.0)):
+            c.execute("INSERT INTO live_day_pnl(trade_date, user_id, conn_id, realized_pnl, trade_count, halted) "
+                      "VALUES (?, ?, ?, ?, 1, 0)", (day, USER, cid, pnl))
+    svc.set_config(USER, BASE, "daily_loss_cap", "20000")
+    svc.set_config(USER, OMEGA, "daily_loss_cap", "20000")
+    assert slots.account_loss_ok(USER, OMEGA) and lr.check_daily_loss(USER, OMEGA, dry_run=False)
+    svc.set_config(USER, BASE, slots.ACCOUNT_LOSS_KEY, "10000")
+    assert not slots.account_loss_ok(USER, OMEGA) and not slots.account_loss_ok(USER, BASE)
+    assert not lr.check_daily_loss(USER, OMEGA, dry_run=False)
+    assert not ex.gate_daily_loss_ok(None, USER, OMEGA).passed
+    # the account's kill switch stops every slot; a slot's own stops only that slot
+    svc.set_config(USER, OMEGA, "kill_switch", "1")
+    assert svc.is_kill_switch_on(USER, OMEGA) and not svc.is_kill_switch_on(USER, BASE)
+    svc.set_config(USER, OMEGA, "kill_switch", "0")
+    svc.set_config(USER, BASE, "kill_switch", "1")
+    assert svc.is_kill_switch_on(USER, OMEGA) and svc.is_kill_switch_on(USER, BASE)
+
+
+def test_account_reconcile_lists_only_differences(db):
+    slots.add_slot(USER, BASE, "omega")
+    acct = FakeAdapter(user_id=USER, conn_id=BASE, creds={})
+    ce, pe = "NIFTY15DEC2625850CE", "NIFTY15DEC2625850PE"
+    acct.rows = [Position(ce, 325, "CALL"), Position(pe, 65, "PUT")]
+    _open(BASE, ce, 130)
+    _open(OMEGA, ce, 195)
+    assert slots.account_mismatches(acct, USER, BASE) == [{"symbol": pe, "broker_qty": 65, "slots_qty": 0}]

@@ -1,6 +1,6 @@
 # Strategy slots — several strategies on one broker account
 
-Vipin, 2026-12-08. Status: steps 1–2 built (slot ids, account resolver, slot list; runners enrol slots). Steps 3–6 not built.
+Vipin, 2026-12-08. Status: steps 1–3 built (slot ids and resolver; runners enrol slots; account layer). Steps 4–6 not built.
 
 ## What a slot is
 
@@ -47,8 +47,22 @@ The named slots of a connection are the JSON list in its `live_config` key `stra
      count only the slot's own trades.
    - A connection with no named slots gets its adapter unchanged.
    - Not for the MCX runners (gold, crude), which keep one strategy per connection.
-3. Account layer: priority order queue, % sizing on free funds, account loss cap and kill switch, reconcile across
-   slots.
+3. **Account layer** — done. Settings are `live_config` keys on the slot's id unless noted.
+   - **Capital %** (`capital_pct`, 0–100; unset = all): a slot's adapter view returns `available_funds()` × pct, so
+     every runner's sizing (Proposer dynamic lots, Omega, v2.x) sizes on the slot's share of the broker's live free
+     funds, which already exclude open trades. `validate_pcts()` refuses a total over 100% (for the configure page).
+     A Proposer slot needs dynamic sizing for the share to change its lots.
+   - **Priority** (`slot_priority`, 1 = highest; unset = place in the list): `claim_entry_turn()` right before a LIVE
+     entry is sized marks the slot's entry in flight (`entry_intent`). The top-priority slot never waits; a lower one
+     waits 0.3 s, then while a higher one's mark is set (max 15 s; a mark older than 60 s is ignored), then sizes on
+     fresh funds. The runner loop clears the mark after the slot's cycle (`release_entry_turn()`). Exits never wait.
+     Dry runs and one-strategy accounts never mark or wait.
+   - **Account loss cap** (`account_loss_cap` on the connection's own id; unset = none): today's realized P&L of all
+     slots together at or below −cap stops entries on every slot (`check_daily_loss`, `gate_daily_loss_ok`).
+   - **Account kill switch**: the connection's own `kill_switch` now stops every slot (same hard halt as today:
+     no entries or exits); a slot's own switch stops only that slot.
+   - **Account reconcile**: `account_mismatches()` lists contracts where the broker's net differs from the slots' sum
+     (status page; never blocks).
 4. Configure page (slots, priority, %, settings, arm/disarm) and status page (positions per slot, Exit, account totals).
 5. Optional clash rules, off by default (lots cap per option).
 6. Dry run of two slots on one account for a full day against both paper books, then arm one slot live.

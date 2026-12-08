@@ -239,7 +239,7 @@ def check_daily_loss(user_id: str, conn_id: str, conn=None,
     bucket = "realized_pnl_dry" if dry_run else "realized_pnl"
     realized = float(day.get(bucket) or 0.0)
     halted = int(day.get("halted") or 0)
-    return realized > -abs(cap) and halted == 0
+    return realized > -abs(cap) and halted == 0 and slots.account_loss_ok(user_id, conn_id, dry_run, conn)
 
 
 def eod_watchdog(now_t: dtime) -> bool:
@@ -1826,6 +1826,7 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
     if (sig["action"] == "ENTER" and not current_open and not blocked
             and check_daily_loss(user_id, conn_id)):
         side = sig["side"]
+        slots.claim_entry_turn(user_id, conn_id, dry_run=dry_run)    # several strategies: priority before sizing
         configured_lots = svc.get_lots(user_id, conn_id)
         qty = ex.freeze_capped_lots(configured_lots, LOT_SIZE, "NIFTY") * LOT_SIZE
         contract_spot = (
@@ -2030,6 +2031,7 @@ def run(task_id: str = None, max_cycles: int = None,
                         # One connection's failure NEVER aborts the others.
                         log.error("conn %s cycle error: %s", conn_id, e)
                     finally:
+                        slots.release_entry_turn(user_id, conn_id)
                         took = time.monotonic() - started
                         if watch:
                             faulthandler.cancel_dump_traceback_later()

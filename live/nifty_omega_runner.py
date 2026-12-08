@@ -8,6 +8,7 @@ import json
 from math import isfinite
 
 from live import live_executor as ex, live_service as svc
+from live import strategy_slots as slots
 from live.engine import nifty_omega as omega
 
 
@@ -219,6 +220,7 @@ def execute(user_id, conn_id, adapter, now, dry_run):
     label = 'CALL' if side == 1 else 'PUT'
     price = float(quote.ask)
     funds = None
+    slots.claim_entry_turn(user_id, conn_id, dry_run=dry_run)        # several strategies: priority before sizing
     if not dry_run:
         try:
             funds = adapter.available_funds()

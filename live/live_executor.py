@@ -44,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from live.brokers.base import OrderResult
 from live import live_service as svc
 from live import control_plane as cp
+from live import strategy_slots as slots
 from live import crudem_contract as crudem
 from live import gold_v2_contract as gold_v2
 
@@ -250,9 +251,11 @@ def gate_daily_loss_ok(adapter, user_id: str, conn_id: str,
     cap = svc.get_daily_loss_cap(user_id, conn_id, conn)
     realized = float(day.get("realized_pnl") or 0.0)
     halted = int(day.get("halted") or 0)
-    ok = realized > -abs(cap) and halted == 0
+    account_ok = slots.account_loss_ok(user_id, conn_id, conn=conn)
+    ok = realized > -abs(cap) and halted == 0 and account_ok
     return GateResult("daily_loss_ok", ok,
-                      f"realized={realized} cap=-{abs(cap)} halted={halted}")
+                      f"realized={realized} cap=-{abs(cap)} halted={halted}"
+                      + ("" if account_ok else " account_loss_cap_hit"))
 
 
 def gate_lots_within_cap(user_id: str, conn_id: str, conn=None) -> GateResult:

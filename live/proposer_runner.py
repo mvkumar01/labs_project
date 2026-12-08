@@ -37,6 +37,7 @@ from storage.live_db import get_live_conn, init_live_db
 from live import live_executor as ex
 from live import live_runner as lr
 from live import live_service as svc
+from live import strategy_slots as slots
 from live import proposer_sizing as sizing
 from live.engine import entry_blocks as eb
 from live.engine import vix_gate as vg
@@ -1239,6 +1240,14 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                      picked.get("depth"), spot, picked.get("atm"), picked.get("candidates"))
         broker_sym = adapter.broker_symbol(symbol) if hasattr(adapter, "broker_symbol") else symbol
         clock.mark("contract")
+        # Several strategies on the account: a higher-priority entry in flight goes first; after a wait, size on
+        # the funds it left (a fresh read, not the 15 s snapshot).
+        fresh_funds = None
+        if slots.claim_entry_turn(user_id, conn_id, dry_run=dry_run) > 0 and sizing_mode == sizing.DYNAMIC:
+            try:
+                fresh_funds = adapter.available_funds()
+            except Exception as e:
+                log.warning("funds read after the priority wait failed conn=%s: %s", conn_id, type(e).__name__)
         configured = svc.get_lots(user_id, conn_id)
         lots = ex.freeze_capped_lots(configured, profile.lot_size, profile.underlying)
         q = read_quote(symbol) or {}
@@ -1252,7 +1261,7 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                             f"quantity; sending {lots} lots")
         price_cap = price * (1 + lr.ENTRY_CHASE_CAP_PCT)
         if sizing_mode == sizing.DYNAMIC:
-            funds = funds_cache.get(funds_key)
+            funds = fresh_funds if fresh_funds is not None else funds_cache.get(funds_key)
             if funds is None:
                 log.warning("dynamic sizing: no fresh funds snapshot; using fixed %s lots conn=%s",
                             lots, conn_id)
@@ -1393,6 +1402,8 @@ def run(task_id: str | None = None, max_cycles: int | None = None, adapter_facto
                                                             adapter_factory=adapter_factory, feeds=feeds))
                     except Exception as e:
                         log.error("proposer conn %s cycle error: %s", conn_id, e)
+                    finally:
+                        slots.release_entry_turn(user_id, conn_id)
                     took = ctx.get("clocks", {}).get(conn_id)
                     if took is not None and took.total() >= SLOW_CYCLE_S:
                         log.info("cycle timing conn=%s took %.1fs (%s)", conn_id, took.total(), took.text())
