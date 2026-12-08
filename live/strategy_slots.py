@@ -128,3 +128,74 @@ def remove_slot(user_id: str, conn_id: str, conn=None) -> None:
         if name in names:
             with c:
                 _save(c, user_id, base, [n for n in names if n != name])
+
+
+# ── Step 2: a slot's view of its account's broker adapter ───────────────────────────────────────────────────────
+def has_named_slots(user_id: str, conn_id: str, conn=None) -> bool:
+    return len(list_slots(user_id, conn_id, conn)) > 1
+
+
+def open_holdings(user_id: str, conn_id: str, exclude: str | None = None, conn=None) -> dict[str, int]:
+    """{symbol: qty} the account's slots hold OPEN in their DB state (real positions only), leaving out `exclude`."""
+    out: dict[str, int] = {}
+    ids = [s for s in list_slots(user_id, conn_id, conn) if s != exclude]
+    if not ids:
+        return out
+    with _live_conn(conn) as c:
+        rows = c.execute(
+            "SELECT symbol, qty FROM live_trade_state WHERE user_id=? AND position='OPEN' AND COALESCE(virtual,0)=0 "
+            f"AND conn_id IN ({','.join('?' * len(ids))})", (user_id, *ids)).fetchall()
+    for sym, qty in rows:
+        if sym:
+            out[str(sym)] = out.get(str(sym), 0) + int(qty or 0)
+    return out
+
+
+def slot_position(adapter, user_id: str, conn_id: str, conn=None):
+    """The broker position as this slot sees it: each of the account's net legs less what the OTHER slots hold OPEN
+    on that contract; the slot's own open contract first, else the first leg left, else flat. With no other slot
+    holding anything this is exactly the adapter's own get_position(). A broker read failure raises."""
+    from live.brokers.base import Position
+    rows = adapter.net_positions()
+    others = open_holdings(user_id, conn_id, exclude=conn_id, conn=conn)
+    left = []
+    for p in rows:
+        qty = int(p.qty or 0)
+        if qty > 0:
+            qty -= others.get(p.symbol, 0)
+        if qty != 0:
+            left.append(Position(symbol=p.symbol, qty=qty, side=p.side))
+    with _live_conn(conn) as c:
+        st = c.execute("SELECT position, symbol FROM live_trade_state WHERE user_id=? AND conn_id=?",
+                       (user_id, conn_id)).fetchone()
+    own = st[1] if st and st[0] == "OPEN" else None
+    for p in left:
+        if own and p.symbol == own:
+            return p
+    return left[0] if left else Position(symbol=None, qty=0, side=None)
+
+
+def view(adapter, user_id: str, conn_id: str, cache: dict):
+    """The adapter a slot trades through. A connection with no named slots gets its account adapter unchanged.
+    Otherwise a shallow copy of the account adapter that carries the slot's id (so the order gates check the slot's
+    own mode and arming), its own read and contract caches (a slot may trade another underlying), the shared broker
+    session, and slot_position() as get_position(). The copy is kept until the account adapter is rebuilt."""
+    if conn_id == base_conn(conn_id) and not has_named_slots(user_id, conn_id):
+        return adapter
+    import copy
+    import types
+    key = "slot:" + conn_id
+    cached = cache.get(key)
+    if cached is not None and getattr(cached, "_slot_account", None) is adapter:
+        return cached
+    v = copy.copy(adapter)
+    v.conn_id = conn_id
+    v._slot_account = adapter
+    if isinstance(getattr(adapter, "_read_cache", None), dict):
+        v._read_cache = {}
+    if isinstance(getattr(adapter, "_token_cache", None), dict):
+        v._token_cache = dict(adapter._token_cache)
+    if hasattr(adapter, "net_positions"):
+        v.get_position = types.MethodType(lambda self: slot_position(self, user_id, conn_id), v)
+    cache[key] = v
+    return v

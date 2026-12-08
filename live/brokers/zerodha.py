@@ -154,10 +154,16 @@ class ZerodhaAdapter(BrokerAdapter):
     def get_position(self) -> Position:
         # First MIS non-zero net leg of this connection's underlying.
         try:
-            net = self._kite.positions()["net"]
+            rows = self.net_positions()
         except Exception:
             return Position(symbol=None, qty=0, side=None)
-        for p in net:
+        return rows[0] if rows else Position(symbol=None, qty=0, side=None)
+
+    def net_positions(self) -> list[Position]:
+        """Every MIS non-zero net leg of this connection's underlying, in the broker's order (strategy slots).
+        A read failure raises."""
+        out = []
+        for p in self._kite.positions()["net"]:
             if self._segment != "NFO" and p.get("exchange") not in (None, self._segment):
                 continue
             if (p["tradingsymbol"].startswith(self._underlying)
@@ -166,8 +172,8 @@ class ZerodhaAdapter(BrokerAdapter):
                 sym = p["tradingsymbol"]
                 side = ("CALL" if sym.endswith("CE")
                         else ("PUT" if sym.endswith("PE") else None))
-                return Position(symbol=sym, qty=p["quantity"], side=side)
-        return Position(symbol=None, qty=0, side=None)
+                out.append(Position(symbol=sym, qty=p["quantity"], side=side))
+        return out
 
     def get_order_status(self, broker_order_id: str) -> dict:
         for o in self._kite.orders():

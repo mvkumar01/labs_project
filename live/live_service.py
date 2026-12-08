@@ -357,7 +357,7 @@ def upsert_connection(user_id: str, conn_id: str, broker: str,
                 "broker=excluded.broker, account_label=excluded.account_label, "
                 "account_ref=COALESCE(excluded.account_ref, live_broker_connections.account_ref), "
                 "status=excluded.status, updated_at=excluded.updated_at",
-                (conn_id, user_id, broker, account_label, account_ref, status, now, now),
+                (base_conn(conn_id), user_id, broker, account_label, account_ref, status, now, now),
             )
     finally:
         if own:
@@ -483,7 +483,9 @@ def readiness_connections(conn=None):
     import contextlib
     with contextlib.closing(get_live_conn()) if conn is None else contextlib.nullcontext(conn) as c:
         rows = c.execute("SELECT user_id,conn_id FROM live_broker_connections WHERE status='connected'").fetchall()
-        return list(set((r['user_id'],r['conn_id']) for r in rows) | set(runner_connections(c)))
+        from live.strategy_slots import list_slots
+        ids = {(r['user_id'], s) for r in rows for s in list_slots(r['user_id'], r['conn_id'], c)}
+        return list(ids | set(runner_connections(c)))
 
 
 def runner_connections(conn: sqlite3.Connection = None) -> list:
@@ -496,22 +498,19 @@ def runner_connections(conn: sqlite3.Connection = None) -> list:
     if own:
         conn = get_live_conn()
     try:
-        rows = conn.execute(
-            "SELECT c.user_id, c.conn_id, COALESCE(m.value, 'DISARMED') AS mode, "
-            "COALESCE(t.position, 'NONE') AS position, "
-            "COALESCE(t.virtual, 0) AS virtual "
-            "FROM live_broker_connections c "
-            "LEFT JOIN live_config m ON m.conn_id = c.conn_id "
-            "AND m.user_id = c.user_id AND m.key = 'mode' "
-            "LEFT JOIN live_trade_state t ON t.conn_id = c.conn_id "
-            "AND t.user_id = c.user_id"
-        ).fetchall()
-        return [
-            (row["user_id"], row["conn_id"])
-            for row in rows
-            if row["mode"] != "DISARMED"
-            or (row["position"] == "OPEN" and int(row["virtual"] or 0) == 0)
-        ]
+        from live.strategy_slots import list_slots
+        out = []
+        for c in conn.execute("SELECT user_id, conn_id FROM live_broker_connections").fetchall():
+            for sid in list_slots(c["user_id"], c["conn_id"], conn):    # the connection, then its strategy slots
+                row = conn.execute(
+                    "SELECT COALESCE((SELECT value FROM live_config WHERE user_id=? AND conn_id=? AND key='mode'), "
+                    "'DISARMED') AS mode, "
+                    "COALESCE((SELECT position FROM live_trade_state WHERE user_id=? AND conn_id=?), 'NONE') AS position, "
+                    "COALESCE((SELECT virtual FROM live_trade_state WHERE user_id=? AND conn_id=?), 0) AS virtual",
+                    (c["user_id"], sid) * 3).fetchone()
+                if row["mode"] != "DISARMED" or (row["position"] == "OPEN" and int(row["virtual"] or 0) == 0):
+                    out.append((c["user_id"], sid))
+        return out
     finally:
         if own:
             conn.close()

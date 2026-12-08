@@ -1,6 +1,6 @@
 # Strategy slots — several strategies on one broker account
 
-Vipin, 2026-12-08. Status: step 1 built (slot ids, account resolver, slot list). Steps 2–6 not built.
+Vipin, 2026-12-08. Status: steps 1–2 built (slot ids, account resolver, slot list; runners enrol slots). Steps 3–6 not built.
 
 ## What a slot is
 
@@ -33,8 +33,20 @@ The named slots of a connection are the JSON list in its `live_config` key `stra
 ## Build steps
 
 1. **Slot ids, resolver, slot list** — done; no behaviour change for a plain connection.
-2. Runners claim slots instead of connections; one shared broker adapter per account; strategy counters (day target,
-   one-loss stop, regime licence) read only the slot's trades.
+2. **Runners enrol slots** — done.
+   - `runner_connections()` / `readiness_connections()` list each connection's slots; the proposer and live runners
+     claim a slot by its strategy, as they claimed a connection.
+   - One broker session per account in a runner process (`adapters[base]`); each slot trades through
+     `strategy_slots.view()`: a shallow copy carrying the slot id (the order gates check the slot's own mode and
+     arming), its own read/contract caches, and `slot_position()` as `get_position()`.
+   - `slot_position()`: each broker net leg (`net_positions()`, new on the Angel and Zerodha adapters) less what the
+     other slots hold OPEN on that contract; the slot's own contract first. With no other slot holding anything it
+     equals the adapter's own `get_position()`. Exits are verified against it, so a slot can never sell another
+     slot's lots.
+   - Day target, one-loss stop, day P&L, intent sequence and order checks already query by exact `conn_id`, so they
+     count only the slot's own trades.
+   - A connection with no named slots gets its adapter unchanged.
+   - Not for the MCX runners (gold, crude), which keep one strategy per connection.
 3. Account layer: priority order queue, % sizing on free funds, account loss cap and kill switch, reconcile across
    slots.
 4. Configure page (slots, priority, %, settings, arm/disarm) and status page (positions per slot, Exit, account totals).

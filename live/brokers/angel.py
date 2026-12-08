@@ -369,18 +369,26 @@ class AngelAdapter(BrokerAdapter):
         return self._cached("position", _READ_CACHE_TTL, self._get_position_uncached)
 
     def _get_position_uncached(self) -> Position:
+        rows = self._net_positions_uncached()
+        return rows[0] if rows else Position(symbol=None, qty=0, side=None)
+
+    def net_positions(self) -> list[Position]:
+        """Every non-zero net leg of this connection's underlying, in the broker's order (strategy slots)."""
+        return self._cached("net_positions", _READ_CACHE_TTL, self._net_positions_uncached)
+
+    def _net_positions_uncached(self) -> list[Position]:
         resp = self._with_backoff(self._smart.position, _is_transient_read)
         if not isinstance(resp, dict) or resp.get("status") is not True:
             raise RuntimeError("Angel position read failed")
-        net = resp.get("data") or []
-        for p in net:
+        out = []
+        for p in resp.get("data") or []:
             qty = int(p.get("netqty", 0) or 0)
             sym = p.get("tradingsymbol", "")
             if qty != 0 and sym.startswith(self._underlying):
                 side = ("CALL" if sym.endswith("CE")
                         else ("PUT" if sym.endswith("PE") else None))
-                return Position(symbol=sym, qty=qty, side=side)
-        return Position(symbol=None, qty=0, side=None)
+                out.append(Position(symbol=sym, qty=qty, side=side))
+        return out
 
     def get_order_status(self, broker_order_id: str) -> dict:
         try:

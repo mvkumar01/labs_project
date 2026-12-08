@@ -40,6 +40,7 @@ from config.labs_config import EOD_CUTOFF, MARKET_OPEN, SHARED_LIVE_DIR, STATE_D
 from storage.live_db import init_live_db
 from live import live_service as svc
 from live import live_executor as ex
+from live import strategy_slots as slots
 from live.brokers.base import Position
 from live.brokers.angel import AngelAdapter
 from live.notify import notify_telegram
@@ -1289,7 +1290,14 @@ def _connect_adapter(user_id: str, conn_id: str, adapter, row: dict) -> bool:
 
 def _ensure_connected_adapter(user_id: str, conn_id: str, *, adapters: dict,
                               adapter_factory=None):
-    """Return a connected adapter, reconnecting stale cached sessions."""
+    """Return a connected adapter, reconnecting stale cached sessions. A strategy slot gets its account's adapter
+    (one broker session per account in this process) as the slot's own view (live/strategy_slots.py)."""
+    account = _ensure_account_adapter(user_id, slots.base_conn(conn_id), adapters=adapters,
+                                      adapter_factory=adapter_factory)
+    return None if account is None else slots.view(account, user_id, conn_id, adapters)
+
+
+def _ensure_account_adapter(user_id: str, conn_id: str, *, adapters: dict, adapter_factory=None):
     row = svc.get_connection(user_id, conn_id)
     adapter = adapters.get(conn_id)
     if adapter is not None and hasattr(adapter, '_creds'):

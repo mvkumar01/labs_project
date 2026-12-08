@@ -91,3 +91,94 @@ def test_slot_route_and_idle_check_use_the_account(db):
         cp.require_idle(c, USER, OMEGA)                          # the account exists: no "Connection not found"
         with pytest.raises(cp.ControlError, match="Connection not found"):
             cp.require_idle(c, USER, "missing:angel#omega")
+
+
+# ── Step 2: runners enrol slots, one broker session per account, a slot's own view of the position ─────────────
+from live import live_runner as lr
+from live.brokers.base import Position
+
+
+class FakeAdapter:
+    logins = 0
+
+    def __init__(self, *, user_id, conn_id, creds):
+        self.user_id, self.conn_id, self._creds = user_id, conn_id, creds
+        self._read_cache, self._token_cache, self.rows = {}, {}, []
+
+    def connect(self):
+        FakeAdapter.logins += 1
+
+    def is_connected(self):
+        return True
+
+    def account_ref(self):
+        return "ACC1"
+
+    def available_funds(self):
+        return 500000.0
+
+    def net_positions(self):
+        return list(self.rows)
+
+    def get_position(self):
+        return self.rows[0] if self.rows else Position(None, 0, None)
+
+
+def _open(conn_id, symbol, qty):
+    st = svc.get_trade_state(USER, conn_id)
+    st.update(position="OPEN", side="CALL", symbol=symbol, qty=qty, entry_price=100.0,
+              entry_time="2026-12-08T04:16:29+00:00", virtual=0)
+    svc.save_trade_state(USER, conn_id, st)
+
+
+def test_runner_lists_enrol_armed_slots(db):
+    slots.add_slot(USER, BASE, "omega")
+    slots.add_slot(USER, BASE, "v5_guard")
+    svc.set_config(USER, BASE, "mode", "LIVE_ARMED")
+    svc.set_config(USER, OMEGA, "mode", "DRY_RUN")
+    assert sorted(svc.runner_connections()) == sorted([(USER, BASE), (USER, OMEGA)])
+    _open(BASE + "#v5_guard", "NIFTY15DEC2625850CE", 130)       # disarmed but holding a real position: still listed
+    assert (USER, BASE + "#v5_guard") in svc.runner_connections()
+    assert set(svc.readiness_connections()) >= {(USER, BASE), (USER, OMEGA), (USER, BASE + "#v5_guard")}
+
+
+def test_plain_connection_keeps_its_adapter_unchanged(db):
+    adapters = {}
+    a = lr._ensure_connected_adapter(USER, BASE, adapters=adapters, adapter_factory=FakeAdapter)
+    assert type(a) is FakeAdapter and a.conn_id == BASE and adapters == {BASE: a}
+
+
+def test_slots_share_one_login_and_carry_their_own_id(db):
+    slots.add_slot(USER, BASE, "omega")
+    FakeAdapter.logins, adapters = 0, {}
+    a0 = lr._ensure_connected_adapter(USER, BASE, adapters=adapters, adapter_factory=FakeAdapter)
+    a1 = lr._ensure_connected_adapter(USER, OMEGA, adapters=adapters, adapter_factory=FakeAdapter)
+    assert FakeAdapter.logins == 1
+    assert (a0.conn_id, a1.conn_id) == (BASE, OMEGA) and a0._slot_account is a1._slot_account is adapters[BASE]
+    assert lr._ensure_connected_adapter(USER, OMEGA, adapters=adapters, adapter_factory=FakeAdapter) is a1
+    rows = svc.list_user_connections(USER)
+    assert [r["conn_id"] for r in rows] == [BASE]                # no broker-connection row for a slot
+
+
+def test_slot_sees_only_its_share_of_the_broker_position(db):
+    slots.add_slot(USER, BASE, "omega")
+    adapters = {}
+    acct = lr._ensure_connected_adapter(USER, BASE, adapters=adapters, adapter_factory=FakeAdapter)._slot_account
+    v0 = lr._ensure_connected_adapter(USER, BASE, adapters=adapters, adapter_factory=FakeAdapter)
+    v1 = lr._ensure_connected_adapter(USER, OMEGA, adapters=adapters, adapter_factory=FakeAdapter)
+    ce, pe = "NIFTY15DEC2625850CE", "NIFTY15DEC2625850PE"
+    # both slots in the same option: the broker shows the sum, each slot its own lots
+    acct.rows[:] = [Position(ce, 325, "CALL")]
+    _open(BASE, ce, 130)
+    _open(OMEGA, ce, 195)
+    assert (v0.get_position().qty, v1.get_position().qty) == (130, 195)
+    # one slot's fill not yet in its DB state: it sees what the others don't hold
+    svc.reset_trade_state(USER, OMEGA)
+    assert v1.get_position() == Position(ce, 195, "CALL")
+    # different options: each slot sees its own contract first
+    acct.rows[:] = [Position(pe, 65, "PUT"), Position(ce, 130, "CALL")]
+    _open(OMEGA, pe, 65)
+    assert v0.get_position() == Position(ce, 130, "CALL") and v1.get_position() == Position(pe, 65, "PUT")
+    # the broker flat: every slot flat
+    acct.rows[:] = []
+    assert v0.get_position().qty == v1.get_position().qty == 0
