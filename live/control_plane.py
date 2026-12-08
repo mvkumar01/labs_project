@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from storage.live_db import get_live_conn
 from live import live_service as svc
+from live import strategy_slots as slots
 
 
 class ControlError(ValueError):
@@ -98,7 +99,7 @@ def require_admin(actor, c):
 def require_idle(c, user_id, conn_id, *, broker_clear=False):
     if not c.execute(
         "SELECT 1 FROM live_broker_connections WHERE user_id=? AND conn_id=?",
-        (user_id, conn_id),
+        (user_id, slots.base_conn(conn_id)),
     ).fetchone():
         raise ControlError("Connection not found")
     mode = svc.get_mode(user_id, conn_id, c)
@@ -298,7 +299,7 @@ def resolve_route(c, user_id, conn_id):
     r = c.execute(
         """SELECT r.*,a.confirmed_revision FROM live_proxy_assignments a JOIN proxy_routes r ON r.route_id=a.route_id
         JOIN live_broker_connections b ON b.conn_id=a.conn_id AND b.user_id=a.user_id WHERE a.user_id=? AND a.conn_id=?""",
-        (user_id, conn_id),
+        (user_id, slots.base_conn(conn_id)),
     ).fetchone()
     if not r:
         raise ControlError("No order proxy assigned; ask an administrator")
@@ -399,15 +400,15 @@ def reserve(user_id, conn_id, operation, intent_key, *, broker=None, identity=No
         ):
             raise ControlError("Connection is not armed for orders")
         if c.execute(
-            "SELECT 1 FROM live_order_requests WHERE conn_id=? AND outcome IN ('reserved','uncertain')",
-            (conn_id,),
+            "SELECT 1 FROM live_order_requests WHERE " + slots.family_sql() + " AND outcome IN ('reserved','uncertain')",
+            slots.family_args(conn_id),
         ).fetchone():
             raise ControlError(
                 "Previous request is uncertain; reconcile before retrying"
             )
         if c.execute(
-            "SELECT 1 FROM live_order_requests WHERE conn_id=? AND intent_key=? AND outcome='acknowledged'",
-            (conn_id, intent_key),
+            "SELECT 1 FROM live_order_requests WHERE " + slots.family_sql() + " AND intent_key=? AND outcome='acknowledged'",
+            (*slots.family_args(conn_id), intent_key),
         ).fetchone():
             raise ControlError(
                 "This order intent was already acknowledged; reconcile before retrying"
@@ -427,8 +428,8 @@ def reserve(user_id, conn_id, operation, intent_key, *, broker=None, identity=No
         for seconds, limit in [(1, 5), (60, 100), (86400, 1000)]:
             if (
                 c.execute(
-                    "SELECT count(*) FROM live_order_requests WHERE conn_id=? AND requested_at>=?",
-                    (conn_id, now - seconds),
+                    "SELECT count(*) FROM live_order_requests WHERE " + slots.family_sql() + " AND requested_at>=?",
+                    (*slots.family_args(conn_id), now - seconds),
                 ).fetchone()[0]
                 >= limit
             ):

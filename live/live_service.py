@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config.labs_config import SHARED_LIVE_DIR, STATE_DIR, UNDERLYINGS
 from storage.live_db import get_live_conn, init_live_db
+from live.strategy_slots import base_conn
 
 
 # ── credential secret field names that must NEVER be echoed back ──────────
@@ -376,7 +377,7 @@ def set_connection_status(user_id: str, conn_id: str, status: str,
                 "UPDATE live_broker_connections SET status = ?, "
                 "connected_at = COALESCE(?, connected_at), updated_at = ? "
                 "WHERE conn_id = ? AND user_id = ?",
-                (status, connected_at, now, conn_id, user_id),
+                (status, connected_at, now, base_conn(conn_id), user_id),
             )
     finally:
         if own:
@@ -397,7 +398,7 @@ def update_connection_funds(user_id: str, conn_id: str, funds_available,
                 "UPDATE live_broker_connections SET funds_available = ?, "
                 "funds_updated_at = ?, funds_error = ?, updated_at = ? "
                 "WHERE conn_id = ? AND user_id = ?",
-                (funds, now, str(error or "")[:200], now, conn_id, user_id),
+                (funds, now, str(error or "")[:200], now, base_conn(conn_id), user_id),
             )
     finally:
         if own:
@@ -412,7 +413,7 @@ def get_connection(user_id: str, conn_id: str,
     try:
         row = conn.execute(
             "SELECT * FROM live_broker_connections WHERE conn_id = ? AND user_id = ?",
-            (conn_id, user_id),
+            (base_conn(conn_id), user_id),
         ).fetchone()
         return dict(row) if row else {}
     finally:
@@ -448,7 +449,7 @@ def account_ref_claimed_by_other(user_id: str, conn_id: str, account_ref: str,
         row = conn.execute(
             "SELECT conn_id FROM live_broker_connections "
             "WHERE account_ref = ? AND conn_id != ?",
-            (account_ref, conn_id),
+            (account_ref, base_conn(conn_id)),
         ).fetchone()
         return row is not None
     finally:
@@ -1201,7 +1202,7 @@ def load_credentials(user_id: str, conn_id: str,
     try:
         row = conn.execute(
             "SELECT ciphertext FROM live_credentials_enc WHERE conn_id = ? AND user_id = ?",
-            (conn_id, user_id),
+            (base_conn(conn_id), user_id),
         ).fetchone()
     finally:
         if own:

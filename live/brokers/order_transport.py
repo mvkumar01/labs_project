@@ -6,6 +6,7 @@ from urllib.parse import quote
 import requests
 
 from live import control_plane as cp
+from live import strategy_slots as slots
 from storage.live_db import get_live_conn
 
 
@@ -37,8 +38,8 @@ def send_order(adapter, operation, params, intent_key):
         order_id = str(params.get("order_id") or params.get("orderid") or "")
         with contextlib.closing(get_live_conn()) as c:
             if not c.execute(
-                "SELECT 1 FROM live_orders WHERE user_id=? AND conn_id=? AND broker_order_id=? AND dry_run=0",
-                (adapter.user_id, adapter.conn_id, order_id),
+                "SELECT 1 FROM live_orders WHERE user_id=? AND " + slots.family_sql() + " AND broker_order_id=? AND dry_run=0",
+                (adapter.user_id, *slots.family_args(adapter.conn_id), order_id),
             ).fetchone():
                 raise cp.ControlError("Order does not belong to this connection")
     if broker == "zerodha":
