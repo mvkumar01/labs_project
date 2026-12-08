@@ -1,6 +1,6 @@
 # Strategy slots — several strategies on one broker account
 
-Vipin, 2026-12-08. Status: steps 1–3 built (slot ids and resolver; runners enrol slots; account layer). Steps 4–6 not built.
+Vipin, 2026-12-08. Status: steps 1–4 built (slot ids and resolver; runners enrol slots; account layer; pages). Steps 5–6 not built.
 
 ## What a slot is
 
@@ -59,10 +59,24 @@ The named slots of a connection are the JSON list in its `live_config` key `stra
      Dry runs and one-strategy accounts never mark or wait.
    - **Account loss cap** (`account_loss_cap` on the connection's own id; unset = none): today's realized P&L of all
      slots together at or below −cap stops entries on every slot (`check_daily_loss`, `gate_daily_loss_ok`).
-   - **Account kill switch**: the connection's own `kill_switch` now stops every slot (same hard halt as today:
-     no entries or exits); a slot's own switch stops only that slot.
+   - **Account kill switch** (`account_kill_switch` on the connection's own id): stops every slot (same hard halt
+     as a connection's kill today: no entries or exits); a slot's own `kill_switch` stops only that slot.
    - **Account reconcile**: `account_mismatches()` lists contracts where the broker's net differs from the slots' sum
      (status page; never blocks).
-4. Configure page (slots, priority, %, settings, arm/disarm) and status page (positions per slot, Exit, account totals).
+4. **Pages** — done.
+   - Status page card "Strategies on this account": each slot's strategy, mode, priority, capital %, lots, position,
+     today's LIVE / DRY P&L; Select, Exit, Remove; account loss cap; Save; Add strategy; Exit all positions; account
+     kill / clear; "Check broker vs strategies" (`account_mismatches()`).
+   - The page's existing controls (arm dry run / live, disarm, kill, the configure page, readiness, status) act on
+     the selected slot (`session['live_slot']`, checked against the user's account). Broker routes (credentials,
+     login, funds) act on the account.
+   - A new slot is DISARMED and "not set up" (`slot_unconfigured`) until a preset is saved on the configure page;
+     it cannot be armed before. Changing a slot's strategy on an account with several needs that slot disarmed,
+     flat and with no working order (instead of the whole broker book flat). Gold / CRUDEOILM stay one per account.
+   - **Manual exit** (`manual_exit` = the open position's entry time): the Proposer runner turns it into an EXIT
+     (reason `manual_exit`); Omega sells both lots (no re-entry is armed by it). Only the slot's own quantity; the
+     slot keeps trading on its next signal (Omega re-enters only through its own exit-armed rules). Not offered for
+     the Alpha v2.x replay presets.
+   - Arming checks the slot's account against the selected broker (was: the id itself).
 5. Optional clash rules, off by default (lots cap per option).
 6. Dry run of two slots on one account for a full day against both paper books, then arm one slot live.

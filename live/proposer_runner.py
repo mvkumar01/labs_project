@@ -1139,6 +1139,10 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                 svc.save_trade_state(user_id, conn_id, st)
             # the exit decision stands: re-send it now at the current bid
             forced_exit = pe.Signal("EXIT", st.get("side"), w.get("reason") or "exit")
+    if is_open and forced_exit is None and slots.manual_exit_requested(user_id, conn_id, st):
+        # Exit pressed on the status page: close this strategy's own position now (live/strategy_slots.py).
+        log.warning("manual exit requested | conn=%s %s", conn_id, st.get("symbol"))
+        forced_exit = pe.Signal("EXIT", st.get("side"), "manual_exit")
 
     if reverse:
         move = (day_move(session_bars.completed(now), getattr(feed, "open_ref", None))

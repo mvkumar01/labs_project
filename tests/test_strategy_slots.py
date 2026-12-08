@@ -254,11 +254,14 @@ def test_account_loss_cap_and_kill_switch(db):
     assert not slots.account_loss_ok(USER, OMEGA) and not slots.account_loss_ok(USER, BASE)
     assert not lr.check_daily_loss(USER, OMEGA, dry_run=False)
     assert not ex.gate_daily_loss_ok(None, USER, OMEGA).passed
-    # the account's kill switch stops every slot; a slot's own stops only that slot
+    # the account's kill switch stops every slot; a strategy's own stops only that strategy
     svc.set_config(USER, OMEGA, "kill_switch", "1")
     assert svc.is_kill_switch_on(USER, OMEGA) and not svc.is_kill_switch_on(USER, BASE)
     svc.set_config(USER, OMEGA, "kill_switch", "0")
     svc.set_config(USER, BASE, "kill_switch", "1")
+    assert svc.is_kill_switch_on(USER, BASE) and not svc.is_kill_switch_on(USER, OMEGA)
+    svc.set_config(USER, BASE, "kill_switch", "0")
+    svc.set_config(USER, BASE, slots.ACCOUNT_KILL_KEY, "1")
     assert svc.is_kill_switch_on(USER, OMEGA) and svc.is_kill_switch_on(USER, BASE)
 
 

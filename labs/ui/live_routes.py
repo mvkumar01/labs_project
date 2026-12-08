@@ -37,6 +37,7 @@ from live import live_service as svc
 from live import live_executor as ex
 from live import control_plane as cp
 from live import proposer_sizing as sizing
+from live import strategy_slots as slots
 from live.engine import proposer_engine as pe
 from live.auth_gate import (
     current_user_id, login_throttled, record_attempt, issue_csrf, csrf_protect,
@@ -143,6 +144,18 @@ def _current_conn_id():
         session['live_broker'] = broker
     conn_id = svc.conn_id_for(user_id, broker) if (user_id and broker) else None
     return user_id, broker, conn_id
+
+
+def _current_slot():
+    """(user_id, broker, account conn_id, selected strategy slot id). The slot is the one picked on the status page
+    (session['live_slot']) when it still belongs to this user's account, else the account's own first slot. Strategy
+    settings, arming, kill and status act on the slot; broker routes (credentials, login, funds) on the account."""
+    user_id, broker, conn_id = _current_conn_id()
+    if not conn_id:
+        return user_id, broker, None, None
+    chosen = session.get("live_slot")
+    ids = slots.list_slots(user_id, conn_id)
+    return user_id, broker, conn_id, (chosen if chosen in ids else conn_id)
 
 
 def _normalize_username(username: str) -> str:
@@ -351,7 +364,7 @@ def _csrf_ok() -> bool:
 @live_bp.route("/")
 def dashboard():
     svc.ensure_schema()
-    user_id, broker, conn_id = _current_conn_id()
+    user_id, broker, _account, conn_id = _current_slot()
     connection = svc.get_connection(user_id, conn_id) if conn_id else {}
     if not connection:
         return redirect(url_for("live.connect"))
@@ -368,6 +381,7 @@ def dashboard():
         daily_loss_cap=svc.get_daily_loss_cap(user_id, conn_id),
         strategy_label=_strategy_label(user_id, conn_id),
         trade_date=svc.today_ist_iso(),
+        slot_label=_slot_label(user_id, conn_id),
     )
 
 
@@ -770,6 +784,8 @@ def _render_configure(user_id: str, conn_id: str, *, error: str | None = None):
         proposer_sizing_modes=sizing.MODES,
         proposer_sizing_mode=svc.get_config(user_id, conn_id, "proposer_sizing_mode") or sizing.FIXED,
         error=error,
+        slot_name=(slots.slot_name(conn_id) or "main") if slots.has_named_slots(user_id, conn_id) else None,
+        slot_label=_slot_label(user_id, conn_id),
     )
 
 
@@ -777,7 +793,7 @@ def _render_configure(user_id: str, conn_id: str, *, error: str | None = None):
 @csrf_protect
 def configure():
     svc.ensure_schema()
-    user_id, broker, conn_id = _current_conn_id()
+    user_id, broker, _account, conn_id = _current_slot()
     if not conn_id:
         return redirect(url_for("live.connect"))
 
@@ -790,6 +806,9 @@ def configure():
         broker_clear = False
         gold_config = (strat in ("gold_cci_v2", "crudem_combo_v1")
                        or _current_strategy_preset(user_id, conn_id) in ("gold_cci_v2", "crudem_combo_v1"))
+        if gold_config and slots.has_named_slots(user_id, conn_id):
+            return _render_configure(user_id, conn_id, error=(
+                "Gold and CRUDEOILM run one strategy per account. Remove the other strategies first."))
         if strat == "crudem_combo_v1" and broker != "angel":
             return _render_configure(user_id, conn_id, error="CRUDEOILM Combo requires an Angel One connection with MCX enabled.")
         if strat == "gold_cci_v2" and broker not in ("zerodha", "angel"):
@@ -829,8 +848,18 @@ def configure():
             if sizing_mode not in sizing.MODES:
                 return _render_configure(user_id, conn_id, error="Select Fixed or Dynamic lot sizing. Nothing was changed.")
         sizing_changed = is_proposer and sizing_mode != current_sizing
-        if strategy_changed or sizing_changed or gold_config:
-            from live.configuration_reconcile import local_exposure_pending, confirm_broker_clear, configuration_revision
+        from live.configuration_reconcile import configuration_revision
+        before_refresh = None
+        if (strategy_changed or sizing_changed) and slots.has_named_slots(user_id, conn_id):
+            # Several strategies on the account: the broker book holds the others' positions, so it is never flat
+            # for this one. Change a strategy only while it is disarmed, flat and has no working order.
+            try:
+                with cp.transaction() as c:
+                    cp.require_idle(c, user_id, conn_id)
+            except cp.ControlError as exc:
+                return _render_configure(user_id, conn_id, error=str(exc))
+        elif strategy_changed or sizing_changed or gold_config:
+            from live.configuration_reconcile import local_exposure_pending, confirm_broker_clear
             with cp.transaction() as c:
                 pending_exposure = local_exposure_pending(c, user_id, conn_id)
                 before_refresh = configuration_revision(c, user_id, conn_id)
@@ -884,6 +913,8 @@ def configure():
                 from live.configuration_reconcile import clear_stale_state
                 clear_stale_state(c, user_id, conn_id)
             # Only a known preset changes the strategy; mirrors and settings commit together.
+            if target is not None:
+                svc.set_config(user_id, conn_id, UNCONFIGURED_KEY, "", c)
             if strategy_changed:
                 decision_engine, strat_version = target
                 svc.set_config(user_id, conn_id, "decision_engine", decision_engine, c)
@@ -901,9 +932,9 @@ def configure():
 # MODE CONTROLS (config mutations only — runner observes; never places here)
 # ══════════════════════════════════════════════════════════════════════════
 def _require_conn():
-    """Resolve (user_id, conn_id) for a mutating control; (None, None) if the
+    """Resolve (user_id, strategy slot id) for a mutating control; (user_id, None) if the
     user hasn't selected/connected a broker yet."""
-    user_id, broker, conn_id = _current_conn_id()
+    user_id, broker, _account, conn_id = _current_slot()
     return user_id, conn_id
 
 
@@ -913,6 +944,8 @@ def arm_dry_run():
     user_id, conn_id = _require_conn()
     if not conn_id:
         return jsonify({"ok": False, "error": "no_connection"}), 409
+    if svc.get_config(user_id, conn_id, UNCONFIGURED_KEY) == "1":
+        return jsonify({"ok": False, "error": "Choose and save this strategy on the Configure page first"}), 409
     try:
         mode = ex.arm_dry_run(user_id, conn_id)
         return jsonify({"ok": True, "mode": mode.value})
@@ -931,9 +964,11 @@ def arm():
     user_id, conn_id = _require_conn()
     if not conn_id:
         return jsonify({"ok": False, "error": "no_connection"}), 409
+    if svc.get_config(user_id, conn_id, UNCONFIGURED_KEY) == "1":
+        return jsonify({"ok": False, "error": "Choose and save this strategy on the Configure page first"}), 409
     broker = session.get("live_broker")
     if broker:
-        _refresh_broker_funds(user_id, broker, conn_id)
+        _refresh_broker_funds(user_id, broker, slots.base_conn(conn_id))
     conn_row = svc.get_connection(user_id, conn_id)
 
     class _DbAdapter:
@@ -1023,12 +1058,232 @@ def refresh_funds():
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# STRATEGY SLOTS — several strategies on one broker account (live/strategy_slots.py)
+# ══════════════════════════════════════════════════════════════════════════
+UNCONFIGURED_KEY = "slot_unconfigured"      # a newly added strategy: no preset saved yet, cannot be armed
+
+
+def _slot_label(user_id: str, conn_id: str) -> str:
+    """The strategy's name on the status page ("Not set up" for a new strategy with no preset saved yet)."""
+    if svc.get_config(user_id, conn_id, UNCONFIGURED_KEY) == "1":
+        return "Not set up"
+    return _short_label(_strategy_label(user_id, conn_id))
+
+
+def _slots_status(user_id: str, account: str, selected: str) -> list:
+    out = []
+    day = svc.today_ist_iso()
+    for sid in slots.list_slots(user_id, account):
+        st = svc.get_trade_state(user_id, sid)
+        is_open = (st.get("position") or "").upper() == "OPEN"
+        pnl = svc.get_day_pnl(user_id, sid, day)
+        out.append({
+            "id": sid, "name": slots.slot_name(sid) or "main", "selected": sid == selected,
+            "strategy": _slot_label(user_id, sid), "mode": svc.get_mode(user_id, sid),
+            "kill_switch": svc.get_config_int(user_id, sid, "kill_switch") == 1,
+            "priority": slots.priority(user_id, sid), "capital_pct": slots.capital_pct(user_id, sid),
+            "lots": svc.get_lots(user_id, sid), "daily_loss_cap": svc.get_daily_loss_cap(user_id, sid),
+            "open": is_open, "symbol": st.get("symbol") if is_open else None,
+            "qty": int(st.get("qty") or 0) if is_open else 0, "side": st.get("side") if is_open else None,
+            "dry": bool(int(st.get("virtual") or 0)) if is_open else None,
+            "today_pnl_live": float(pnl.get("realized_pnl") or 0), "today_pnl_dry": float(pnl.get("realized_pnl_dry") or 0),
+            "can_exit": is_open and slots.manual_exit_supported(user_id, sid),
+            "exit_pending": is_open and slots.manual_exit_requested(user_id, sid, st),
+        })
+    return out
+
+
+def _account_status(user_id: str, account: str) -> dict:
+    try:
+        cap = float(svc.get_config(user_id, account, slots.ACCOUNT_LOSS_KEY) or 0)
+    except (TypeError, ValueError):
+        cap = 0.0
+    return {"loss_cap": abs(cap) or None, "kill_switch": svc.get_config_int(user_id, account, slots.ACCOUNT_KILL_KEY) == 1,
+            "loss_cap_hit": not slots.account_loss_ok(user_id, account),
+            "several": slots.has_named_slots(user_id, account)}
+
+
+def _slot_arg(user_id: str, account: str):
+    """The slot a slot route acts on: the posted one if it belongs to this user's account, else the selected one.
+    Never trusts an id from another account."""
+    sid = (request.form.get("slot") or (request.get_json(silent=True) or {}).get("slot") or "").strip()
+    if sid:
+        return sid if sid in slots.list_slots(user_id, account) else None
+    return _current_slot()[3]
+
+
+def _slot_error(msg: str, code: int = 409):
+    return jsonify({"ok": False, "error": msg}), code
+
+
+@live_bp.route("/slots/select", methods=["POST"])
+@csrf_protect
+def slot_select():
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    sid = _slot_arg(user_id, account)
+    if not sid:
+        return _slot_error("Unknown strategy")
+    session["live_slot"] = sid
+    return jsonify({"ok": True, "slot": sid})
+
+
+@live_bp.route("/slots/add", methods=["POST"])
+@csrf_protect
+def slot_add():
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    if svc.get_config(user_id, account, "decision_engine") in ("gold_cci", "crudem_combo"):
+        return _slot_error("Gold and CRUDEOILM run one strategy per account; switch that account to another "
+                           "strategy first")
+    name = (request.form.get("name") or (request.get_json(silent=True) or {}).get("name") or "").strip().lower()
+    try:
+        if slots.slot_id(account, name) in slots.list_slots(user_id, account):
+            return _slot_error("A strategy with that name is already on this account")
+        sid = slots.add_slot(user_id, account, name)
+    except slots.SlotError as exc:
+        return _slot_error(str(exc))
+    svc.set_config(user_id, sid, "mode", "DISARMED")
+    svc.set_config(user_id, sid, UNCONFIGURED_KEY, "1")
+    session["live_slot"] = sid
+    return jsonify({"ok": True, "slot": sid, "configure": url_for("live.configure")})
+
+
+@live_bp.route("/slots/remove", methods=["POST"])
+@csrf_protect
+def slot_remove():
+    user_id, broker, account, _ = _current_slot()
+    sid = _slot_arg(user_id, account) if account else None
+    if not sid:
+        return _slot_error("Unknown strategy")
+    try:
+        slots.remove_slot(user_id, sid)
+    except slots.SlotError as exc:
+        return _slot_error(str(exc))
+    if session.get("live_slot") == sid:
+        session.pop("live_slot", None)
+    return jsonify({"ok": True})
+
+
+@live_bp.route("/slots/settings", methods=["POST"])
+@csrf_protect
+def slot_settings():
+    """Account settings: each strategy's priority and capital %, and the account loss cap. Body (JSON):
+    {"slots": {slot_id: {"priority": int, "capital_pct": number|null}}, "account_loss_cap": number|null}."""
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    body = request.get_json(silent=True) or {}
+    ids = slots.list_slots(user_id, account)
+    given = body.get("slots") or {}
+    if any(k not in ids for k in given):
+        return _slot_error("Unknown strategy")
+    pcts, prios = {}, {}
+    try:
+        for sid, row in given.items():
+            pct = row.get("capital_pct")
+            pcts[sid] = None if pct in (None, "") else float(pct)
+            prio = int(row.get("priority") or 0)
+            if prio < 1:
+                raise ValueError
+            prios[sid] = prio
+        cap = body.get("account_loss_cap")
+        cap = None if cap in (None, "") else abs(float(cap))
+    except (TypeError, ValueError):
+        return _slot_error("Priority is a whole number from 1; capital % and the loss cap are numbers")
+    order = {sid: prios.get(sid, slots.priority(user_id, sid)) for sid in ids}
+    if len(set(order.values())) != len(order):
+        return _slot_error("Give each strategy a different priority (1 = first)")
+    try:
+        slots.validate_pcts(user_id, account, {k: (v or 0) for k, v in pcts.items()})
+    except slots.SlotError as exc:
+        return _slot_error(str(exc))
+    for sid in given:
+        svc.set_config(user_id, sid, slots.PRIORITY_KEY, prios[sid])
+        svc.set_config(user_id, sid, slots.PCT_KEY, "" if pcts[sid] is None else f"{pcts[sid]:g}")
+    if "account_loss_cap" in body:
+        svc.set_config(user_id, account, slots.ACCOUNT_LOSS_KEY, "" if cap is None else f"{cap:g}")
+    return jsonify({"ok": True})
+
+
+@live_bp.route("/slots/exit", methods=["POST"])
+@csrf_protect
+def slot_exit():
+    """Close one strategy's open position (its own quantity only) at its runner's next cycle."""
+    user_id, broker, account, _ = _current_slot()
+    sid = _slot_arg(user_id, account) if account else None
+    if not sid:
+        return _slot_error("Unknown strategy")
+    try:
+        symbol = slots.request_manual_exit(user_id, sid)
+    except slots.SlotError as exc:
+        return _slot_error(str(exc))
+    return jsonify({"ok": True, "symbol": symbol})
+
+
+@live_bp.route("/slots/exit_all", methods=["POST"])
+@csrf_protect
+def slot_exit_all():
+    """Close every strategy's open position on this account (each its own quantity)."""
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    asked, skipped = [], []
+    for sid in slots.list_slots(user_id, account):
+        if (svc.get_trade_state(user_id, sid).get("position") or "").upper() != "OPEN":
+            continue
+        try:
+            asked.append(slots.request_manual_exit(user_id, sid))
+        except slots.SlotError as exc:
+            skipped.append(f"{slots.slot_name(sid) or 'main'}: {exc}")
+    return jsonify({"ok": True, "asked": asked, "skipped": skipped})
+
+
+@live_bp.route("/slots/account_kill", methods=["POST"])
+@csrf_protect
+def slot_account_kill():
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    svc.set_config(user_id, account, slots.ACCOUNT_KILL_KEY, 1)
+    return jsonify({"ok": True, "account_kill_switch": 1})
+
+
+@live_bp.route("/slots/account_resume", methods=["POST"])
+@csrf_protect
+def slot_account_resume():
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    svc.set_config(user_id, account, slots.ACCOUNT_KILL_KEY, 0)
+    return jsonify({"ok": True, "account_kill_switch": 0})
+
+
+@live_bp.route("/slots/check", methods=["POST"])
+@csrf_protect
+def slot_check():
+    """Broker net quantity per contract against the sum the strategies hold (read only)."""
+    user_id, broker, account, _ = _current_slot()
+    if not account or not broker:
+        return _slot_error("no_connection")
+    try:
+        adapter = _adapter_for(broker, user_id=user_id, conn_id=account, creds=svc.load_credentials(user_id, account))
+        adapter.connect()
+        mismatches = slots.account_mismatches(adapter, user_id, account)
+    except Exception as exc:
+        return _slot_error(f"Broker position read failed: {type(exc).__name__}", 502)
+    return jsonify({"ok": True, "mismatches": mismatches})
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # STATUS — JSON for live.js polling (scoped to session user; never echoes secrets)
 # ══════════════════════════════════════════════════════════════════════════
 @live_bp.route("/status")
 def status():
     svc.ensure_schema()
-    user_id, broker, conn_id = _current_conn_id()
+    user_id, broker, account, conn_id = _current_slot()
     if not conn_id:
         return jsonify({"mode": "DISARMED", "connected": False})
     reconcile_blocked = svc.get_config_int(user_id, conn_id, "reconcile_blocked") == 1
@@ -1043,9 +1298,12 @@ def status():
         and connection.get("status") == "connected"
         and _is_stale_iso(connection.get("funds_updated_at"), max_age_s=60)
     ):
-        _refresh_broker_funds(user_id, broker, conn_id)
+        _refresh_broker_funds(user_id, broker, account)
         connection = svc.get_connection(user_id, conn_id) or {}
     return jsonify({
+        "slot": conn_id,
+        "slots": _slots_status(user_id, account, conn_id),
+        "account": _account_status(user_id, account),
         "mode": svc.get_mode(user_id, conn_id),
         "kill_switch": 1 if svc.is_kill_switch_on(user_id, conn_id) else 0,
         "lots": svc.get_lots(user_id, conn_id),

@@ -207,6 +207,11 @@ def view(adapter, user_id: str, conn_id: str, cache: dict):
 # ── Step 3: the account layer - capital %, priority, account loss cap ──────────────────────────────────────────
 PCT_KEY, PRIORITY_KEY, INTENT_KEY = "capital_pct", "slot_priority", "entry_intent"
 ACCOUNT_LOSS_KEY = "account_loss_cap"          # on the connection's own id; 0 or unset = no account cap
+ACCOUNT_KILL_KEY = "account_kill_switch"       # on the connection's own id; 1 = every strategy halted
+MANUAL_EXIT_KEY = "manual_exit"                # on the slot: the entry_time of the open position to close
+# Strategies whose runner takes a manual exit (the Proposer runner and Nifty Omega). The Alpha v2.x replay presets
+# follow a paper replay and are left out: a manual exit there would put live out of step with it.
+MANUAL_EXIT_ENGINES = ("proposer", "nifty_omega")
 INTENT_TTL_S, WAIT_MAX_S, GRACE_S, POLL_S = 60.0, 15.0, 0.3, 0.25
 _claimed: set = set()
 
@@ -330,3 +335,30 @@ def account_mismatches(account_adapter, user_id: str, conn_id: str, conn=None) -
     held = open_holdings(user_id, conn_id, conn=conn)
     return [{"symbol": s, "broker_qty": broker.get(s, 0), "slots_qty": held.get(s, 0)}
             for s in sorted(set(broker) | set(held)) if broker.get(s, 0) != held.get(s, 0)]
+
+
+# ── Step 4: manual exit of one strategy's position ────────────────────────────────────────────────────────────
+def manual_exit_supported(user_id: str, conn_id: str, conn=None) -> bool:
+    return (_cfg(user_id, conn_id, "decision_engine", conn) or "") in MANUAL_EXIT_ENGINES
+
+
+def request_manual_exit(user_id: str, conn_id: str, conn=None) -> str:
+    """Ask the slot's runner to close the slot's open position (only its own quantity) at its next cycle; returns
+    the position's symbol. The request names the position by its entry time, so it never closes a later one. The
+    strategy keeps trading on its next signal."""
+    if not manual_exit_supported(user_id, conn_id, conn):
+        raise SlotError("This strategy has no manual exit; disarm it or exit at the broker")
+    with _live_conn(conn) as c:
+        st = c.execute("SELECT position, symbol, entry_time FROM live_trade_state WHERE user_id=? AND conn_id=?",
+                       (user_id, conn_id)).fetchone()
+    if not st or st[0] != "OPEN" or not st[2]:
+        raise SlotError("No open position")
+    _set(user_id, conn_id, MANUAL_EXIT_KEY, st[2], conn)
+    return st[1]
+
+
+def manual_exit_requested(user_id: str, conn_id: str, state: dict, conn=None) -> bool:
+    """True when a manual exit was asked for this exact open position."""
+    entry = (state or {}).get("entry_time")
+    return bool(entry) and (state or {}).get("position") == "OPEN" and \
+        _cfg(user_id, conn_id, MANUAL_EXIT_KEY, conn) == entry

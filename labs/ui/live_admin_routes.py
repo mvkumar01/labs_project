@@ -188,7 +188,8 @@ def register_routes(bp):
                     "egress": {"ready": False, "detail": "Choose and connect a broker"},
                 }
             )
-        return jsonify(readiness(user_id, svc.conn_id_for(user_id, broker)))
+        from labs.ui.live_routes import _current_slot     # the strategy selected on the status page
+        return jsonify(readiness(user_id, _current_slot()[3] or svc.conn_id_for(user_id, broker)))
 
     @bp.app_template_filter("operator_ist")
     def operator_ist(timestamp):

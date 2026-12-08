@@ -320,11 +320,10 @@ def get_mode(user_id, conn_id, conn=None) -> str:
 
 
 def is_kill_switch_on(user_id, conn_id, conn=None) -> bool:
-    """The connection's own kill switch, or for a strategy slot its own or its account's (live/strategy_slots.py)."""
-    if get_config_int(user_id, conn_id, "kill_switch", conn) == 1:
-        return True
-    base = base_conn(conn_id)
-    return base != conn_id and get_config_int(user_id, base, "kill_switch", conn) == 1
+    """This connection's (or strategy slot's) own kill switch, or its account's: account_kill_switch on the
+    connection's own id stops every strategy on it (live/strategy_slots.py)."""
+    return (get_config_int(user_id, conn_id, "kill_switch", conn) == 1
+            or get_config_int(user_id, base_conn(conn_id), "account_kill_switch", conn) == 1)
 
 
 def get_lots(user_id, conn_id, conn=None) -> int:

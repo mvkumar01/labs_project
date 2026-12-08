@@ -15,6 +15,159 @@
     });
   }
 
+  function postJson(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "X-CSRF-Token": CSRF, "Accept": "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    }).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+    });
+  }
+
+  // ── Strategies on this account ──────────────────────────────────────────
+  var slotsEditing = false;   // keep typed priorities / % while the 4 s poll runs
+
+  function slotButton(label, cls, onClick) {
+    var b = document.createElement("button");
+    b.className = "btn btn-mini " + cls;
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function slotAction(url, slot, confirmMsg) {
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+    postJson(url, { slot: slot }).then(function (res) {
+      if (!res.ok) window.alert("Failed: " + ((res.body && res.body.error) || res.status));
+      if (url === "/live/slots/select" && res.ok) { window.location.reload(); return; }
+      refreshStatus();
+    });
+  }
+
+  function renderSlots(s) {
+    var body = document.getElementById("slots-body");
+    if (!body || !s.slots || slotsEditing) return;
+    var acct = s.account || {};
+    var state = document.getElementById("account-state");
+    if (state) {
+      state.textContent = acct.kill_switch ? "HALTED" : (acct.loss_cap_hit ? "LOSS CAP HIT" : "OK");
+      state.className = "v " + (acct.kill_switch || acct.loss_cap_hit ? "neg" : "pos");
+    }
+    setText("account-note", acct.loss_cap ? ("loss cap ₹" + Number(acct.loss_cap).toLocaleString("en-IN")) : "no account loss cap");
+    var banner = document.getElementById("account-kill-banner");
+    if (banner) banner.style.display = acct.kill_switch ? "block" : "none";
+    var cap = document.getElementById("account-loss-cap");
+    if (cap && document.activeElement !== cap) cap.value = acct.loss_cap || "";
+    body.innerHTML = "";
+    s.slots.forEach(function (x) {
+      var row = document.createElement("tr");
+      if (x.selected) row.style.fontWeight = "600";
+      var pick = document.createElement("td");
+      if (x.selected) { pick.textContent = "▶"; }
+      else { pick.appendChild(slotButton("Select", "btn-ghost", function () { slotAction("/live/slots/select", x.id); })); }
+      row.appendChild(pick);
+      addCell(row, x.name + " · " + x.strategy);
+      addCell(row, x.mode + (x.kill_switch ? " · KILLED" : ""));
+      var pr = document.createElement("td");
+      var prIn = document.createElement("input");
+      prIn.type = "number"; prIn.min = "1"; prIn.step = "1"; prIn.style.width = "56px";
+      prIn.value = x.priority; prIn.dataset.slot = x.id; prIn.className = "slot-priority";
+      pr.appendChild(prIn); row.appendChild(pr);
+      var pc = document.createElement("td");
+      var pcIn = document.createElement("input");
+      pcIn.type = "number"; pcIn.min = "0"; pcIn.max = "100"; pcIn.step = "1"; pcIn.style.width = "64px";
+      pcIn.placeholder = "all"; pcIn.value = x.capital_pct === null ? "" : x.capital_pct;
+      pcIn.dataset.slot = x.id; pcIn.className = "slot-pct";
+      pc.appendChild(pcIn); row.appendChild(pc);
+      [prIn, pcIn].forEach(function (el) {
+        el.addEventListener("focus", function () { slotsEditing = true; });
+      });
+      addCell(row, String(x.lots));
+      addCell(row, x.open ? (x.side + " " + x.symbol + " × " + x.qty + (x.dry ? " (DRY)" : "") + (x.exit_pending ? " · exit sent" : "")) : "flat");
+      addCell(row, fmtRs(x.today_pnl_live), Number(x.today_pnl_live) >= 0 ? "pos" : "neg");
+      addCell(row, fmtRs(x.today_pnl_dry), Number(x.today_pnl_dry) >= 0 ? "pos" : "neg");
+      var act = document.createElement("td");
+      if (x.can_exit && !x.exit_pending) {
+        act.appendChild(slotButton("Exit", "btn-warn", function () {
+          slotAction("/live/slots/exit", x.id, "Exit " + x.name + "'s position " + x.symbol + " × " + x.qty + " now? Only this strategy's quantity is sold; it keeps trading on its next signal.");
+        }));
+      }
+      if (x.name !== "main" && !x.open && x.mode === "DISARMED") {
+        act.appendChild(slotButton("Remove", "btn-ghost", function () {
+          slotAction("/live/slots/remove", x.id, "Remove strategy " + x.name + " from this account? Its past trades stay in the history.");
+        }));
+      }
+      row.appendChild(act);
+      body.appendChild(row);
+    });
+  }
+
+  function saveSlots() {
+    var rows = {};
+    document.querySelectorAll(".slot-priority").forEach(function (el) {
+      rows[el.dataset.slot] = rows[el.dataset.slot] || {};
+      rows[el.dataset.slot].priority = el.value;
+    });
+    document.querySelectorAll(".slot-pct").forEach(function (el) {
+      rows[el.dataset.slot] = rows[el.dataset.slot] || {};
+      rows[el.dataset.slot].capital_pct = el.value === "" ? null : el.value;
+    });
+    var cap = document.getElementById("account-loss-cap");
+    postJson("/live/slots/settings", { slots: rows, account_loss_cap: cap && cap.value !== "" ? cap.value : null })
+      .then(function (res) {
+        if (!res.ok) { window.alert("Not saved: " + ((res.body && res.body.error) || res.status)); return; }
+        slotsEditing = false;
+        refreshStatus();
+      });
+  }
+
+  function wireSlots() {
+    if (!document.getElementById("slots-card")) return;
+    var save = document.getElementById("btn-slots-save");
+    if (save) save.addEventListener("click", saveSlots);
+    var add = document.getElementById("btn-slot-add");
+    if (add) add.addEventListener("click", function () {
+      var name = (document.getElementById("slot-new-name") || {}).value || "";
+      postJson("/live/slots/add", { name: name }).then(function (res) {
+        if (!res.ok) { window.alert("Not added: " + ((res.body && res.body.error) || res.status)); return; }
+        window.location.href = res.body.configure;
+      });
+    });
+    var exitAll = document.getElementById("btn-exit-all");
+    if (exitAll) exitAll.addEventListener("click", function () {
+      if (!window.confirm("Exit every strategy's open position on this account now? Each sells only its own quantity.")) return;
+      postJson("/live/slots/exit_all", {}).then(function (res) {
+        var b = res.body || {};
+        if (!res.ok) window.alert("Failed: " + (b.error || res.status));
+        else if ((b.skipped || []).length) window.alert("Not sent:\n" + b.skipped.join("\n"));
+        refreshStatus();
+      });
+    });
+    var kill = document.getElementById("btn-account-kill");
+    if (kill) kill.addEventListener("click", function () {
+      if (!window.confirm("ACCOUNT KILL: halt every strategy on this account (no entries or exits)?")) return;
+      postJson("/live/slots/account_kill", {}).then(refreshStatus);
+    });
+    var resume = document.getElementById("btn-account-resume");
+    if (resume) resume.addEventListener("click", function () {
+      if (!window.confirm("Clear the account kill switch?")) return;
+      postJson("/live/slots/account_resume", {}).then(refreshStatus);
+    });
+    var check = document.getElementById("btn-slots-check");
+    if (check) check.addEventListener("click", function () {
+      check.disabled = true;
+      setText("slots-check", "Reading the broker positions…");
+      postJson("/live/slots/check", {}).then(function (res) {
+        var b = res.body || {};
+        if (!res.ok) { setText("slots-check", "Check failed: " + (b.error || res.status)); return; }
+        setText("slots-check", b.mismatches.length ? ("Differs: " + b.mismatches.map(function (m) {
+          return m.symbol + " broker " + m.broker_qty + " vs strategies " + m.slots_qty;
+        }).join("; ")) : "Broker positions match the strategies' recorded lots.");
+      }).finally(function () { check.disabled = false; });
+    });
+  }
+
   function fmtRs(v) {
     var n = Number(v || 0);
     return (n >= 0 ? "+" : "-") + "₹" + Math.abs(n).toLocaleString("en-IN");
@@ -308,6 +461,7 @@
         applyTradeHistory(s);
         applyOpenMtm(s);
         applyDayTarget(s);
+        renderSlots(s);
       })
       .catch(function () { /* transient; next poll retries */ });
   }
@@ -348,6 +502,7 @@
     wireButton("btn-disarm", "/live/disarm", "Disarm and stop all live activity?");
     wireButton("btn-kill", "/live/kill", "Trigger KILL SWITCH? Halts all new activity immediately.");
     wireButton("btn-resume", "/live/resume", "Clear the kill switch?");
+    wireSlots();
 
     var refreshFunds = document.getElementById("btn-refresh-funds");
     if (refreshFunds) {

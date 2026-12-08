@@ -18,6 +18,7 @@
   <main>
     <h1>Configure</h1>
     <p class="sub">Set position size, decision strategy, and the daily-loss cap.</p>
+    {% if slot_name %}<p class="sub">Strategy on this account: <strong>{{ slot_name }}</strong> · {{ slot_label }}. These settings apply to it only; priority, capital % and the account loss cap are on the status page.</p>{% endif %}
 
     {% if error %}
     <div class="reconcile-warning">{{ error }}</div>

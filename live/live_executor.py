@@ -153,7 +153,7 @@ def set_mode(user_id: str, conn_id: str, target: Mode, conn=None) -> Mode:
     with cp.transaction() if conn is None else contextlib.nullcontext(conn) as c:
         current = get_mode(user_id, conn_id, c)
         selected = svc.get_selected_broker(user_id, c)
-        if target != Mode.DISARMED and selected and conn_id != svc.conn_id_for(user_id, selected):
+        if target != Mode.DISARMED and selected and slots.base_conn(conn_id) != svc.conn_id_for(user_id, selected):
             raise InvalidTransition('Broker selection changed; reload the page')
         if current != target and not can_transition(current, target):
             raise InvalidTransition(f"{current.value} -> {target.value} not allowed")

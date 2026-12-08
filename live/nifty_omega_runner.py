@@ -133,6 +133,9 @@ def execute(user_id, conn_id, adapter, now, dry_run):
         side = 1 if state['side'] == 'CALL' else -1
         if minute.time() >= time(15,26):
             quantity, reason = held, 'omega_eod'
+        elif slots.manual_exit_requested(user_id, conn_id, state):
+            # Exit pressed on the status page: both lots out now; no re-entry is armed by it.
+            quantity, reason = held, 'manual_exit'
         else:
             data = omega.snapshots(day, minute)
             entry = runner._to_ist_minute_naive(state['entry_time'])
