@@ -46,7 +46,11 @@ The named slots of a connection are the JSON list in its `live_config` key `stra
    - Day target, one-loss stop, day P&L, intent sequence and order checks already query by exact `conn_id`, so they
      count only the slot's own trades.
    - A connection with no named slots gets its adapter unchanged.
-   - Not for the MCX runners (gold, crude), which keep one strategy per connection.
+   - Gold stays one strategy per connection. CRUDEOILM Combo can be one of several strategies (one per account,
+     2026-12-09): the crude runner is driven from the live runner's loop like the others; its adapter (its own Angel
+     session per slot) checks only CARRYFORWARD CRUDEOILM, which no options strategy holds; capital % applies to
+     the margin check (lots stay fixed); an entry claims its priority turn; a manual exit cancels the resting stop
+     and closes, as a target does.
 3. **Account layer** — done. Settings are `live_config` keys on the slot's id unless noted.
    - **Capital %** (`capital_pct`, 0–100; unset = all): a slot's adapter view returns `available_funds()` × pct, so
      every runner's sizing (Proposer dynamic lots, Omega, v2.x) sizes on the slot's share of the broker's live free
@@ -74,7 +78,8 @@ The named slots of a connection are the JSON list in its `live_config` key `stra
      it cannot be armed before. Changing a slot's strategy on an account with several needs that slot disarmed,
      flat and with no working order (instead of the whole broker book flat). Gold / CRUDEOILM stay one per account.
    - **Manual exit** (`manual_exit` = the open position's entry time): the Proposer runner turns it into an EXIT
-     (reason `manual_exit`); Omega sells both lots (no re-entry is armed by it). Only the slot's own quantity; the
+     (reason `manual_exit`); Omega sells both lots (no re-entry is armed by it); CRUDEOILM cancels its resting stop,
+     then closes. Only the slot's own quantity; the
      slot keeps trading on its next signal (Omega re-enters only through its own exit-armed rules). Not offered for
      the Alpha v2.x replay presets.
    - Arming checks the slot's account against the selected broker (was: the id itself).

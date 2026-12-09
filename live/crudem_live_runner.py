@@ -32,6 +32,7 @@ from live import crudem_contract as contract
 from live import crudem_runner as cr
 from live import live_executor as ex
 from live import live_service as svc
+from live import strategy_slots as slots
 from live.brokers.crudem_angel import STOP_LIMIT_PTS, CrudemAngelAdapter
 from live.engine import crudem_combo_engine as eng
 from live.notify import notify_telegram
@@ -376,6 +377,11 @@ def kill_stop(conn, cid: str, p: dict, adapter, now: datetime) -> None:
 def manage(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
     p = s["position"]
     in_session = now.weekday() < 5 and cr.SESSION_OPEN <= now.time() < cr.SESSION_END
+    held = {"position": "OPEN", "entry_time": p.get("entry_time", p.get("created"))}   # as save() mirrors it
+    if not p.get("exit_reason") and slots.manual_exit_requested(user, cid, held, conn):
+        # Exit pressed on the status page: the resting stop is cancelled and the position closed, as for a target.
+        p["exit_reason"] = "manual_exit"
+        log.warning("manual exit requested | conn=%s %s", cid, p.get("symbol"))
     if not p["dry"]:
         if not reconcile(conn, user, cid, s, adapter, now):
             return
@@ -426,14 +432,17 @@ def manage(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
 
 
 # ------------------------------------------------------------------- entry ---
-def prepare_margin(user: str, cid: str, runtime: dict, adapter, symbol: str, qty: int, now: datetime) -> None:
+def prepare_margin(user: str, cid: str, runtime: dict, adapter, symbol: str, qty: int, now: datetime,
+                   conn=None) -> None:
     """A fresh margin quote and the account's funds, read before any signal so an entry does not wait for them."""
     at = runtime.get("margin_at")
     if at is not None and (now - at).total_seconds() <= MARGIN_REFRESH_S and runtime.get("qty") == qty \
             and runtime.get("symbol") == symbol:
         return
     runtime.update(margin_at=now, margin=None, funds=None, qty=qty, symbol=symbol)   # a failed read blocks entries
-    runtime.update(margin=adapter.margin(symbol, qty), funds=adapter.available_funds())
+    # Several strategies on the account: this one's capital % of the live free funds (live/strategy_slots.py).
+    runtime.update(margin=adapter.margin(symbol, qty),
+                   funds=slots.funds_share(user, cid, adapter.available_funds(), conn))
 
 
 def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool, series, live_clock: bool) -> None:
@@ -455,7 +464,7 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
     if not front:
         return
     symbol, qty = front["tradingsymbol"], svc.get_lots(user, cid, conn) * eng.LOT_QTY
-    prepare_margin(user, cid, runtime, adapter, symbol, qty, now)
+    prepare_margin(user, cid, runtime, adapter, symbol, qty, now, conn)
     frame = series.frame(now)
     if not len(frame) or frame["ts"].iloc[-1] < pd.Timestamp(cutoff) - pd.Timedelta(minutes=1):
         if now.second >= ENTRY_WINDOW_S:
@@ -471,6 +480,15 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
         return
     if live_clock:
         now = now_ist()
+    if not dry and slots.claim_entry_turn(user, cid, conn=conn) > 0:
+        # A higher-priority strategy's entry was in flight: check the margin on the funds it left.
+        try:
+            runtime["funds"] = slots.funds_share(user, cid, adapter.available_funds(), conn)
+        except Exception as e:
+            log.warning("funds read after the priority wait failed: %s | conn=%s", type(e).__name__, cid)
+            runtime["funds"] = None
+        if live_clock:
+            now = now_ist()
     late = now.replace(second=0, microsecond=0) != cutoff or now.second > ENTRY_WINDOW_S
     funds, margin = runtime.get("funds"), runtime.get("margin")
     short_of_funds = not dry and (margin is None or (funds is not None and funds < margin))

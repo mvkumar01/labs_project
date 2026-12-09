@@ -211,7 +211,7 @@ ACCOUNT_KILL_KEY = "account_kill_switch"       # on the connection's own id; 1 =
 MANUAL_EXIT_KEY = "manual_exit"                # on the slot: the entry_time of the open position to close
 # Strategies whose runner takes a manual exit (the Proposer runner and Nifty Omega). The Alpha v2.x replay presets
 # follow a paper replay and are left out: a manual exit there would put live out of step with it.
-MANUAL_EXIT_ENGINES = ("proposer", "nifty_omega")
+MANUAL_EXIT_ENGINES = ("proposer", "nifty_omega", "crudem_combo")
 INTENT_TTL_S, WAIT_MAX_S, GRACE_S, POLL_S = 60.0, 15.0, 0.3, 0.25
 _claimed: set = set()
 
@@ -280,7 +280,8 @@ def _intent_active(user_id: str, conn_id: str, now: float, conn=None) -> bool:
     return ts > 0 and now - ts < INTENT_TTL_S
 
 
-def claim_entry_turn(user_id: str, conn_id: str, *, dry_run: bool = False, sleep=None, clock=None) -> float:
+def claim_entry_turn(user_id: str, conn_id: str, *, dry_run: bool = False, sleep=None, clock=None,
+                     conn=None) -> float:
     """Call right before a LIVE entry is sized. Marks this slot's entry as in flight; a slot that is not the
     account's top priority then waits (up to WAIT_MAX_S) while a higher-priority slot's entry is in flight, so it
     sizes on the funds that entry left. Returns the seconds waited (0: no wait; size as usual). The runner loop
@@ -288,17 +289,17 @@ def claim_entry_turn(user_id: str, conn_id: str, *, dry_run: bool = False, sleep
     no-op."""
     import time
     sleep, clock = sleep or time.sleep, clock or time.time
-    if dry_run or not has_named_slots(user_id, conn_id):
+    if dry_run or not has_named_slots(user_id, conn_id, conn):
         return 0.0
-    _set(user_id, conn_id, INTENT_KEY, f"{clock():.3f}")
+    _set(user_id, conn_id, INTENT_KEY, f"{clock():.3f}", conn)
     _claimed.add((user_id, conn_id))
-    mine = priority(user_id, conn_id)
-    above = [s for s in list_slots(user_id, conn_id) if s != conn_id and priority(user_id, s) < mine]
+    mine = priority(user_id, conn_id, conn)
+    above = [s for s in list_slots(user_id, conn_id, conn) if s != conn_id and priority(user_id, s, conn) < mine]
     if not above:
         return 0.0
     sleep(GRACE_S)
     waited = GRACE_S
-    while waited < WAIT_MAX_S and any(_intent_active(user_id, s, clock()) for s in above):
+    while waited < WAIT_MAX_S and any(_intent_active(user_id, s, clock(), conn) for s in above):
         sleep(POLL_S)
         waited += POLL_S
     return waited

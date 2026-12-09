@@ -806,9 +806,16 @@ def configure():
         broker_clear = False
         gold_config = (strat in ("gold_cci_v2", "crudem_combo_v1")
                        or _current_strategy_preset(user_id, conn_id) in ("gold_cci_v2", "crudem_combo_v1"))
-        if gold_config and slots.has_named_slots(user_id, conn_id):
+        several = slots.has_named_slots(user_id, conn_id)
+        if several and (strat == "gold_cci_v2" or _current_strategy_preset(user_id, conn_id) == "gold_cci_v2"):
             return _render_configure(user_id, conn_id, error=(
-                "Gold and CRUDEOILM run one strategy per account. Remove the other strategies first."))
+                "Gold runs one strategy per account. Remove the other strategies first."))
+        if several and strat == "crudem_combo_v1" and any(
+                sid != conn_id and svc.get_config(user_id, sid, "strategy_version") == "crudem_combo_v1"
+                for sid in slots.list_slots(user_id, conn_id)):
+            return _render_configure(user_id, conn_id, error="CRUDEOILM Combo is already a strategy on this account.")
+        if several:
+            gold_config = False            # the strategy's own idle check below replaces the broker-wide one
         if strat == "crudem_combo_v1" and broker != "angel":
             return _render_configure(user_id, conn_id, error="CRUDEOILM Combo requires an Angel One connection with MCX enabled.")
         if strat == "gold_cci_v2" and broker not in ("zerodha", "angel"):
@@ -1135,9 +1142,8 @@ def slot_add():
     user_id, broker, account, _ = _current_slot()
     if not account:
         return _slot_error("no_connection")
-    if svc.get_config(user_id, account, "decision_engine") in ("gold_cci", "crudem_combo"):
-        return _slot_error("Gold and CRUDEOILM run one strategy per account; switch that account to another "
-                           "strategy first")
+    if svc.get_config(user_id, account, "decision_engine") == "gold_cci":
+        return _slot_error("Gold runs one strategy per account; switch that account to another strategy first")
     name = (request.form.get("name") or (request.get_json(silent=True) or {}).get("name") or "").strip().lower()
     try:
         if slots.slot_id(account, name) in slots.list_slots(user_id, account):
