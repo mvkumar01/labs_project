@@ -27,6 +27,8 @@
 
   // ── Strategies on this account ──────────────────────────────────────────
   var slotsEditing = false;   // keep typed priorities / % while the 4 s poll runs
+  var slotsTicked = {};       // ticked strategies survive the 4 s re-render
+  var slotsLast = [];         // the last status rows (names for confirms)
 
   function slotButton(label, cls, onClick) {
     var b = document.createElement("button");
@@ -60,14 +62,21 @@
     var cap = document.getElementById("account-loss-cap");
     if (cap && document.activeElement !== cap) cap.value = acct.loss_cap || "";
     body.innerHTML = "";
+    slotsLast = s.slots;
     s.slots.forEach(function (x) {
       var row = document.createElement("tr");
       if (x.selected) row.style.fontWeight = "600";
+      var tickTd = document.createElement("td");
+      var tick = document.createElement("input");
+      tick.type = "checkbox"; tick.className = "slot-tick"; tick.dataset.slot = x.id;
+      tick.checked = !!slotsTicked[x.id];
+      tick.addEventListener("change", function () { slotsTicked[x.id] = tick.checked; });
+      tickTd.appendChild(tick); row.appendChild(tickTd);
       var pick = document.createElement("td");
       if (x.selected) { pick.textContent = "▶"; }
       else { pick.appendChild(slotButton("Select", "btn-ghost", function () { slotAction("/live/slots/select", x.id); })); }
       row.appendChild(pick);
-      addCell(row, x.name + " · " + x.strategy);
+      addCell(row, x.display || x.strategy);
       addCell(row, x.mode + (x.kill_switch ? " · KILLED" : ""));
       var pr = document.createElement("td");
       var prIn = document.createElement("input");
@@ -90,16 +99,45 @@
       var act = document.createElement("td");
       if (x.can_exit && !x.exit_pending) {
         act.appendChild(slotButton("Exit", "btn-warn", function () {
-          slotAction("/live/slots/exit", x.id, "Exit " + x.name + "'s position " + x.symbol + " × " + x.qty + " now? Only this strategy's quantity is sold; it keeps trading on its next signal.");
+          slotAction("/live/slots/exit", x.id, "Exit " + (x.display || x.name) + "'s position " + x.symbol + " × " + x.qty + " now? Only this strategy's quantity is sold; it keeps trading on its next signal.");
         }));
       }
       if (x.name !== "main" && !x.open && x.mode === "DISARMED") {
         act.appendChild(slotButton("Remove", "btn-ghost", function () {
-          slotAction("/live/slots/remove", x.id, "Remove strategy " + x.name + " from this account? Its past trades stay in the history.");
+          slotAction("/live/slots/remove", x.id, "Remove " + (x.display || x.name) + " from this account? Its past trades stay in the history.");
         }));
       }
       row.appendChild(act);
       body.appendChild(row);
+    });
+    var sel = s.slots.filter(function (x) { return x.selected; })[0];
+    if (sel && acct.several) {
+      var nm = sel.display || sel.strategy;
+      var labels = { "btn-arm-dry": "Arm DRY-RUN: ", "btn-arm-live": "Arm LIVE: ", "btn-disarm": "Disarm: ",
+                     "btn-kill": "KILL: ", "btn-resume": "Clear Kill: " };
+      Object.keys(labels).forEach(function (id) { var b = document.getElementById(id); if (b) b.textContent = labels[id] + nm; });
+    }
+  }
+
+  function selectedName() {
+    var sel = slotsLast.filter(function (x) { return x.selected; })[0];
+    return sel ? (sel.display || sel.strategy) : "this strategy";
+  }
+
+  function bulk(action) {
+    var ids = Object.keys(slotsTicked).filter(function (k) { return slotsTicked[k]; });
+    var names = slotsLast.filter(function (x) { return ids.indexOf(x.id) >= 0; }).map(function (x) { return x.display || x.strategy; });
+    if (!names.length) { window.alert("Tick the strategies first."); return; }
+    var verb = { dry: "Arm DRY-RUN", live: "Arm LIVE (real orders permitted)", disarm: "Disarm" }[action];
+    if (!window.confirm(verb + ":\n\n" + names.join("\n") + "\n\nContinue?")) return;
+    setText("slots-bulk-result", "Working…");
+    postJson("/live/slots/bulk", { action: action, slots: ids }).then(function (res) {
+      var b = res.body || {};
+      if (!b.results) { setText("slots-bulk-result", "Failed: " + (b.error || res.status)); return; }
+      setText("slots-bulk-result", b.results.map(function (r) {
+        return (r.ok ? "✓ " : "✖ ") + r.strategy + ": " + (r.ok ? r.mode : (r.error || "failed"));
+      }).join("  ·  "));
+      refreshStatus();
     });
   }
 
@@ -126,10 +164,20 @@
     if (!document.getElementById("slots-card")) return;
     var save = document.getElementById("btn-slots-save");
     if (save) save.addEventListener("click", saveSlots);
+    ["dry", "live", "disarm"].forEach(function (a) {
+      var b = document.getElementById("btn-bulk-" + a);
+      if (b) b.addEventListener("click", function () { bulk(a); });
+    });
+    var tickAll = document.getElementById("slots-tick-all");
+    if (tickAll) tickAll.addEventListener("change", function () {
+      slotsLast.forEach(function (x) { slotsTicked[x.id] = tickAll.checked; });
+      document.querySelectorAll(".slot-tick").forEach(function (el) { el.checked = tickAll.checked; });
+    });
     var add = document.getElementById("btn-slot-add");
     if (add) add.addEventListener("click", function () {
-      var name = (document.getElementById("slot-new-name") || {}).value || "";
-      postJson("/live/slots/add", { name: name }).then(function (res) {
+      var preset = (document.getElementById("slot-new-preset") || {}).value || "";
+      if (!preset) { window.alert("Choose the strategy to add."); return; }
+      postJson("/live/slots/add", { preset: preset }).then(function (res) {
         if (!res.ok) { window.alert("Not added: " + ((res.body && res.body.error) || res.status)); return; }
         window.location.href = res.body.configure;
       });
@@ -470,7 +518,8 @@
     var el = document.getElementById(id);
     if (!el) return;
     el.addEventListener("click", function () {
-      if (confirmMsg && !window.confirm(confirmMsg)) return;
+      var msg = typeof confirmMsg === "function" ? confirmMsg() : confirmMsg;
+      if (msg && !window.confirm(msg)) return;
       el.disabled = true;
       post(url).then(function (res) {
         if (!res.ok && res.body && res.body.failed_gates) {
@@ -497,10 +546,11 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     wireButton("btn-arm-dry", "/live/arm_dry_run");
-    wireButton("btn-arm-live", "/live/arm",
-      "Arm LIVE mode? Real orders become permitted (still gated). Continue?");
-    wireButton("btn-disarm", "/live/disarm", "Disarm and stop all live activity?");
-    wireButton("btn-kill", "/live/kill", "Trigger KILL SWITCH? Halts all new activity immediately.");
+    wireButton("btn-arm-live", "/live/arm", function () {
+      return "Arm LIVE for " + selectedName() + "? Real orders become permitted (still gated). Continue?"; });
+    wireButton("btn-disarm", "/live/disarm", function () { return "Disarm " + selectedName() + "?"; });
+    wireButton("btn-kill", "/live/kill", function () {
+      return "Trigger KILL SWITCH for " + selectedName() + "? Halts its new activity immediately."; });
     wireButton("btn-resume", "/live/resume", "Clear the kill switch?");
     wireSlots();
 

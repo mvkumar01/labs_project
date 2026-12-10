@@ -56,12 +56,19 @@
       <div id="account-kill-banner" class="kill-banner" style="display:none;">ACCOUNT KILL SWITCH ACTIVE — every strategy on this account is halted.</div>
       <table class="orders">
         <thead>
-          <tr><th></th><th>Strategy</th><th>Mode</th><th>Priority</th><th>Capital %</th><th>Lots</th><th>Position</th><th>Today (LIVE)</th><th>Today (DRY)</th><th></th></tr>
+          <tr><th><input id="slots-tick-all" type="checkbox" title="Tick all"></th><th></th><th>Strategy</th><th>Mode</th><th>Priority</th><th>Capital %</th><th>Lots</th><th>Position</th><th>Today (LIVE)</th><th>Today (DRY)</th><th></th></tr>
         </thead>
         <tbody id="slots-body">
-          <tr><td colspan="10" style="color:var(--c-64748b);">Loading…</td></tr>
+          <tr><td colspan="11" style="color:var(--c-64748b);">Loading…</td></tr>
         </tbody>
       </table>
+      <div class="btn-row" style="margin-top:12px;">
+        <span class="stat-note">Ticked strategies:</span>
+        <button id="btn-bulk-dry" class="btn btn-primary">Arm selected (dry run)</button>
+        <button id="btn-bulk-live" class="btn btn-warn">Arm selected (live)</button>
+        <button id="btn-bulk-disarm" class="btn btn-ghost">Disarm selected</button>
+      </div>
+      <div id="slots-bulk-result" class="stat-note" style="margin-top:6px;"></div>
       <div class="btn-row" style="margin-top:12px;">
         <label for="account-loss-cap" class="stat-note">Account loss cap ₹</label>
         <input id="account-loss-cap" type="number" min="0" step="100" style="width:120px;" placeholder="none">
@@ -69,7 +76,10 @@
         <button id="btn-slots-check" class="btn btn-ghost">Check broker vs strategies</button>
       </div>
       <div class="btn-row" style="margin-top:12px;">
-        <input id="slot-new-name" type="text" maxlength="32" placeholder="new strategy name, e.g. omega" style="width:240px;">
+        <select id="slot-new-preset" style="max-width:280px;">
+          <option value="">Add a strategy…</option>
+          {% for key, label in (add_presets or {}).items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+        </select>
         <button id="btn-slot-add" class="btn btn-ghost">Add strategy</button>
         <button id="btn-exit-all" class="btn btn-warn">Exit all positions</button>
         <button id="btn-account-kill" class="btn btn-danger">ACCOUNT KILL</button>

@@ -145,3 +145,68 @@ def test_readiness_follows_the_selected_strategy(client, monkeypatch):
     urls = [r.rule for r in client.application.url_map.iter_rules() if "readiness" in r.rule]
     client.get(urls[0])
     assert seen == [sid]
+
+
+# ── group arm / disarm, names on the page, adding a strategy by choosing it ──────────────────────────────────
+from live import live_executor as ex
+
+
+def _pass_live_checks(monkeypatch, fail=None):
+    from labs.ui import live_admin_routes
+    monkeypatch.setattr(live_admin_routes, "readiness", lambda u, c: (
+        {"ready": False, "checks": [{"name": "static_order_proxy", "detail": "no route", "passed": False}]}
+        if c == fail else {"ready": True, "checks": []}))
+    monkeypatch.setattr(ex, "evaluate_all", lambda *a, **k: [])
+
+
+def test_add_by_preset_names_rows_by_strategy(client):
+    r = client.post("/live/slots/add", json={"preset": "nifty_scalper_v5_guard"}, headers=H).json
+    assert r["slot"] == BASE + "#nifty_scalper_v5_guard" and "preset=nifty_scalper_v5_guard" in r["configure"]
+    page = client.get(r["configure"]).data
+    assert b'value="nifty_scalper_v5_guard" selected' in page
+    again = client.post("/live/slots/add", json={"preset": "nifty_scalper_v5_guard"}, headers=H).json
+    assert again["slot"] == BASE + "#nifty_scalper_v5_guard_2"
+    shown = [x["display"] for x in client.get("/live/status").json["slots"]]
+    assert shown == ["Nifty Omega V2", "New strategy (not set up)", "New strategy (not set up) (2)"]
+    assert client.post("/live/slots/add", json={"preset": "no_such"}, headers=H).status_code == 409
+
+
+def test_group_arm_live_dry_and_disarm(client, monkeypatch):
+    _pass_live_checks(monkeypatch)
+    v5 = client.post("/live/slots/add", json={"preset": "nifty_scalper_v5_guard"}, headers=H).json["slot"]
+    client.post("/live/configure", data={"csrf_token": CSRF, "lots": "1", "daily_loss_cap": "5000",
+                                         "strategy": "nifty_scalper_v5_guard"})
+    new = client.post("/live/slots/add", json={"preset": "oi_unwind_nifty"}, headers=H).json["slot"]
+    r = client.post("/live/slots/bulk", headers=H, json={"action": "live", "slots": [BASE, v5, new]}).json
+    got = {x["slot"]: (x["ok"], x.get("mode")) for x in r["results"]}
+    assert got[BASE] == (True, "LIVE_ARMED") and got[v5] == (True, "LIVE_ARMED")
+    assert got[new][0] is False and not r["ok"]                     # not set up: skipped, the others armed
+    assert svc.get_mode(USER, new) == "DISARMED"
+    r = client.post("/live/slots/bulk", headers=H, json={"action": "disarm", "slots": [BASE, v5]}).json
+    assert r["ok"] and svc.get_mode(USER, BASE) == svc.get_mode(USER, v5) == "DISARMED"
+    r = client.post("/live/slots/bulk", headers=H, json={"action": "dry", "slots": [v5]}).json
+    assert r["ok"] and svc.get_mode(USER, v5) == "DRY_RUN" and svc.get_mode(USER, BASE) == "DISARMED"
+
+
+def test_group_arm_reports_a_failed_check_and_arms_the_rest(client, monkeypatch):
+    v5 = client.post("/live/slots/add", json={"preset": "nifty_scalper_v5_guard"}, headers=H).json["slot"]
+    client.post("/live/configure", data={"csrf_token": CSRF, "lots": "1", "daily_loss_cap": "5000",
+                                         "strategy": "nifty_scalper_v5_guard"})
+    _pass_live_checks(monkeypatch, fail=BASE)
+    r = client.post("/live/slots/bulk", headers=H, json={"action": "live", "slots": [BASE, v5]}).json
+    by = {x["slot"]: x for x in r["results"]}
+    assert not by[BASE]["ok"] and "static_order_proxy" in by[BASE]["error"] and by[BASE]["mode"] == "DRY_RUN"
+    assert by[v5]["ok"] and by[v5]["mode"] == "LIVE_ARMED"
+
+
+def test_group_refuses_foreign_or_empty(client):
+    assert client.post("/live/slots/bulk", headers=H, json={"action": "live", "slots": []}).status_code == 409
+    assert client.post("/live/slots/bulk", headers=H,
+                       json={"action": "live", "slots": ["other:angel#x"]}).status_code == 409
+    assert client.post("/live/slots/bulk", headers=H, json={"action": "sell", "slots": [BASE]}).status_code == 409
+
+
+def test_single_arm_still_works(client, monkeypatch):
+    _pass_live_checks(monkeypatch)
+    assert client.post("/live/arm_dry_run", headers=H).json["mode"] == "DRY_RUN"
+    assert client.post("/live/arm", headers=H).json["mode"] == "LIVE_ARMED"

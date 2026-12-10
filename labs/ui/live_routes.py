@@ -382,6 +382,7 @@ def dashboard():
         strategy_label=_strategy_label(user_id, conn_id),
         trade_date=svc.today_ist_iso(),
         slot_label=_slot_label(user_id, conn_id),
+        add_presets={k: _short_label(v) for k, v in offered_presets(None).items()},
     )
 
 
@@ -761,6 +762,15 @@ def _current_strategy_preset(user_id: str, conn_id: str) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # CONFIGURE — lots + decision strategy + daily-loss (this user's conn)
 # ══════════════════════════════════════════════════════════════════════════
+def _preselected_preset(user_id: str, conn_id: str) -> str:
+    """The preset the configure page shows: a new strategy's choice from the status page, else the saved one."""
+    chosen = request.args.get("preset")
+    if (chosen and svc.get_config(user_id, conn_id, UNCONFIGURED_KEY) == "1"
+            and chosen in offered_presets(None)):
+        return chosen
+    return _current_strategy_preset(user_id, conn_id)
+
+
 def _render_configure(user_id: str, conn_id: str, *, error: str | None = None):
     return render_template(
         "live_configure.html",
@@ -771,7 +781,7 @@ def _render_configure(user_id: str, conn_id: str, *, error: str | None = None):
         lot_sizes=LOT_SIZES,
         mode=svc.get_mode(user_id, conn_id),
         kill_switch=svc.is_kill_switch_on(user_id, conn_id),
-        strategy=_current_strategy_preset(user_id, conn_id),
+        strategy=_preselected_preset(user_id, conn_id),
         strategy_presets=offered_presets(_current_strategy_preset(user_id, conn_id)),
         v45_preset=SENSEX_V45,
         v45_floors={k: label for k, (_, label) in SENSEX_V45_FLOORS.items()},
@@ -784,7 +794,8 @@ def _render_configure(user_id: str, conn_id: str, *, error: str | None = None):
         proposer_sizing_modes=sizing.MODES,
         proposer_sizing_mode=svc.get_config(user_id, conn_id, "proposer_sizing_mode") or sizing.FIXED,
         error=error,
-        slot_name=(slots.slot_name(conn_id) or "main") if slots.has_named_slots(user_id, conn_id) else None,
+        slot_name=(_slot_displays(user_id, slots.base_conn(conn_id))[conn_id]
+                   if slots.has_named_slots(user_id, conn_id) else None),
         slot_label=_slot_label(user_id, conn_id),
     )
 
@@ -971,10 +982,17 @@ def arm():
     user_id, conn_id = _require_conn()
     if not conn_id:
         return jsonify({"ok": False, "error": "no_connection"}), 409
+    body, code = _arm_live(user_id, conn_id, refresh=True)
+    return jsonify(body), code
+
+
+def _arm_live(user_id: str, conn_id: str, *, refresh: bool):
+    """DRY_RUN -> LIVE_ARMED for one strategy after its readiness and gate checks: (json body, status code).
+    `refresh` reads the broker funds first (the group arm reads them once for all strategies)."""
     if svc.get_config(user_id, conn_id, UNCONFIGURED_KEY) == "1":
-        return jsonify({"ok": False, "error": "Choose and save this strategy on the Configure page first"}), 409
+        return {"ok": False, "error": "Choose and save this strategy on the Configure page first"}, 409
     broker = session.get("live_broker")
-    if broker:
+    if broker and refresh:
         _refresh_broker_funds(user_id, broker, slots.base_conn(conn_id))
     conn_row = svc.get_connection(user_id, conn_id)
 
@@ -992,26 +1010,27 @@ def arm():
     from labs.ui.live_admin_routes import readiness
     ready = readiness(user_id, conn_id)
     if not ready['ready']:
-        return jsonify({'ok':False,'failed_gates':[{'name':c['name'],'detail':c['detail']} for c in ready['checks'] if not c['passed']]}),409
+        return {'ok': False, 'failed_gates': [{'name': c['name'], 'detail': c['detail']}
+                                              for c in ready['checks'] if not c['passed']]}, 409
     # mode_armed is False until we transition; require the OTHER gates first.
     non_mode = [g for g in gates if g.name != "mode_armed"]
     if not ex.all_passed(non_mode):
         failed = [{"name": g.name, "detail": g.detail}
                   for g in non_mode if not g.passed]
-        return jsonify({"ok": False, "failed_gates": failed,
-                        "mode": svc.get_mode(user_id, conn_id),
-                        "broker": broker,
-                        "connection_status": (conn_row or {}).get("status"),
-                        "relogin_url": (
-                            url_for("live.zerodha_login")
-                            if broker == "zerodha" else None
-                        )}), 409
+        return {"ok": False, "failed_gates": failed,
+                "mode": svc.get_mode(user_id, conn_id),
+                "broker": broker,
+                "connection_status": (conn_row or {}).get("status"),
+                "relogin_url": (
+                    url_for("live.zerodha_login")
+                    if broker == "zerodha" else None
+                )}, 409
     try:
         mode = ex.arm_live(user_id, conn_id)
-        return jsonify({"ok": True, "mode": mode.value})
+        return {"ok": True, "mode": mode.value}, 200
     except ex.InvalidTransition as e:
-        return jsonify({"ok": False, "error": str(e),
-                        "mode": svc.get_mode(user_id, conn_id)}), 409
+        return {"ok": False, "error": str(e),
+                "mode": svc.get_mode(user_id, conn_id)}, 409
 
 
 @live_bp.route("/disarm", methods=["POST"])
@@ -1077,15 +1096,28 @@ def _slot_label(user_id: str, conn_id: str) -> str:
     return _short_label(_strategy_label(user_id, conn_id))
 
 
+def _slot_displays(user_id: str, account: str) -> dict:
+    """{slot id: the name shown on the page}: the strategy's own name; a new one is "New strategy (not set up)";
+    two strategies with the same name get " (2)", " (3)"."""
+    out, seen = {}, {}
+    for sid in slots.list_slots(user_id, account):
+        label = _slot_label(user_id, sid)
+        label = "New strategy (not set up)" if label == "Not set up" else label
+        seen[label] = seen.get(label, 0) + 1
+        out[sid] = label if seen[label] == 1 else f"{label} ({seen[label]})"
+    return out
+
+
 def _slots_status(user_id: str, account: str, selected: str) -> list:
     out = []
+    shown = _slot_displays(user_id, account)
     day = svc.today_ist_iso()
     for sid in slots.list_slots(user_id, account):
         st = svc.get_trade_state(user_id, sid)
         is_open = (st.get("position") or "").upper() == "OPEN"
         pnl = svc.get_day_pnl(user_id, sid, day)
         out.append({
-            "id": sid, "name": slots.slot_name(sid) or "main", "selected": sid == selected,
+            "id": sid, "name": slots.slot_name(sid) or "main", "display": shown[sid], "selected": sid == selected,
             "strategy": _slot_label(user_id, sid), "mode": svc.get_mode(user_id, sid),
             "kill_switch": svc.get_config_int(user_id, sid, "kill_switch") == 1,
             "priority": slots.priority(user_id, sid), "capital_pct": slots.capital_pct(user_id, sid),
@@ -1144,7 +1176,17 @@ def slot_add():
         return _slot_error("no_connection")
     if svc.get_config(user_id, account, "decision_engine") == "gold_cci":
         return _slot_error("Gold runs one strategy per account; switch that account to another strategy first")
-    name = (request.form.get("name") or (request.get_json(silent=True) or {}).get("name") or "").strip().lower()
+    body = request.get_json(silent=True) or {}
+    preset = (request.form.get("preset") or body.get("preset") or "").strip()
+    name = (request.form.get("name") or body.get("name") or "").strip().lower()
+    if preset:
+        # Added by choosing the strategy: its slot is named after the preset (preset, preset_2, ...).
+        if preset not in offered_presets(None):
+            return _slot_error("Unknown strategy")
+        existing = slots.list_slots(user_id, account)
+        base_name = preset.lower()[:28]
+        name = next(n for n in [base_name] + [f"{base_name}_{i}" for i in range(2, 100)]
+                    if slots.slot_id(account, n) not in existing)
     try:
         if slots.slot_id(account, name) in slots.list_slots(user_id, account):
             return _slot_error("A strategy with that name is already on this account")
@@ -1154,7 +1196,8 @@ def slot_add():
     svc.set_config(user_id, sid, "mode", "DISARMED")
     svc.set_config(user_id, sid, UNCONFIGURED_KEY, "1")
     session["live_slot"] = sid
-    return jsonify({"ok": True, "slot": sid, "configure": url_for("live.configure")})
+    return jsonify({"ok": True, "slot": sid,
+                    "configure": url_for("live.configure", preset=preset) if preset else url_for("live.configure")})
 
 
 @live_bp.route("/slots/remove", methods=["POST"])
@@ -1214,6 +1257,49 @@ def slot_settings():
     return jsonify({"ok": True})
 
 
+@live_bp.route("/slots/bulk", methods=["POST"])
+@csrf_protect
+def slot_bulk():
+    """Arm (dry run or live) or disarm the ticked strategies together. Body: {"action": "dry"|"live"|"disarm",
+    "slots": [slot ids]}. Each strategy goes through the same transitions and checks as its own buttons (live =
+    dry run first, then the live readiness checks); one failing does not stop the others. Broker funds are read
+    once for the group."""
+    user_id, broker, account, _ = _current_slot()
+    if not account:
+        return _slot_error("no_connection")
+    body = request.get_json(silent=True) or {}
+    action, ids = body.get("action"), body.get("slots") or []
+    known = slots.list_slots(user_id, account)
+    if action not in ("dry", "live", "disarm") or not ids or any(sid not in known for sid in ids):
+        return _slot_error("Choose dry, live or disarm and at least one strategy of this account")
+    if action == "live" and broker:
+        _refresh_broker_funds(user_id, broker, account)
+    shown = _slot_displays(user_id, account)
+    results = []
+    for sid in [s for s in known if s in ids]:
+        row = {"slot": sid, "strategy": shown[sid]}
+        try:
+            if action == "disarm":
+                row.update(ok=True, mode=ex.disarm(user_id, sid).value)
+            elif svc.get_config(user_id, sid, UNCONFIGURED_KEY) == "1":
+                row.update(ok=False, error="not set up: choose it on the Configure page first")
+            else:
+                if svc.get_mode(user_id, sid) == "DISARMED":
+                    ex.arm_dry_run(user_id, sid)
+                if action == "dry" or svc.get_mode(user_id, sid) == "LIVE_ARMED":
+                    row.update(ok=True, mode=svc.get_mode(user_id, sid))
+                else:
+                    res, _code = _arm_live(user_id, sid, refresh=False)
+                    row.update(ok=bool(res.get("ok")), mode=svc.get_mode(user_id, sid))
+                    if not res.get("ok"):
+                        row["error"] = res.get("error") or "; ".join(
+                            f"{g['name']}: {g['detail']}" for g in res.get("failed_gates") or [])
+        except ex.InvalidTransition as exc:
+            row.update(ok=False, error=str(exc), mode=svc.get_mode(user_id, sid))
+        results.append(row)
+    return jsonify({"ok": all(r["ok"] for r in results), "results": results})
+
+
 @live_bp.route("/slots/exit", methods=["POST"])
 @csrf_protect
 def slot_exit():
@@ -1243,7 +1329,7 @@ def slot_exit_all():
         try:
             asked.append(slots.request_manual_exit(user_id, sid))
         except slots.SlotError as exc:
-            skipped.append(f"{slots.slot_name(sid) or 'main'}: {exc}")
+            skipped.append(f"{_slot_displays(user_id, account)[sid]}: {exc}")
     return jsonify({"ok": True, "asked": asked, "skipped": skipped})
 
 
