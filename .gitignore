@@ -21,6 +21,9 @@ storage/simulation.db-*
 storage/simulation/
 logs/
 
+# Strategy Lab handover zips (market data), shared through Drive; do not track
+strategy-lab-handover/
+
 # Live-stack secret/token artifacts (encrypted creds, broker tokens, runner state)
 creds_enc.json
 *creds_enc*.json
