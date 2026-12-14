@@ -1054,8 +1054,8 @@ def _parse_iso_to_ist_date(value: str | None) -> str | None:
         return None
 
 
-def _latest_option_ltp_from_csv(symbol: str, trade_date: str) -> dict:
-    path = SHARED_LIVE_DIR / trade_date / f"{LIVE_UNDERLYING}_options_1min.csv"
+def _latest_option_ltp_from_csv(symbol: str, trade_date: str, underlying: str = LIVE_UNDERLYING) -> dict:
+    path = SHARED_LIVE_DIR / trade_date / f"{underlying}_options_1min.csv"
     if not path.exists():
         return {"ok": False, "error": "market_data_missing", "path": str(path)}
 
@@ -1106,7 +1106,11 @@ def open_position_mtm(user_id: str, conn_id: str,
         qty = get_lots(user_id, conn_id, conn) * UNDERLYINGS[LIVE_UNDERLYING]["lot_size"]
     trade_date = _parse_iso_to_ist_date(st.get("entry_time")) or _today_ist_iso()
 
-    ltp_row = _latest_option_ltp_from_csv(symbol, trade_date)
+    if get_config(user_id, conn_id, "strategy_version", conn) == "bn_selective":
+        from live.engine.bn_selective import kite_from_broker
+        ltp_row = _latest_option_ltp_from_csv(kite_from_broker(symbol), trade_date, "BANKNIFTY")
+    else:
+        ltp_row = _latest_option_ltp_from_csv(symbol, trade_date)
     base = {
         "open": True,
         "side": st.get("side"),

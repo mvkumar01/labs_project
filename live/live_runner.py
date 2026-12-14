@@ -1301,6 +1301,20 @@ def _ensure_connected_adapter(user_id: str, conn_id: str, *, adapters: dict,
     return None if account is None else slots.view(account, user_id, conn_id, adapters)
 
 
+def _strategy_adapter(user_id: str, conn_id: str, *, adapters: dict, adapter_factory=None):
+    """The connected adapter, reading the index this strategy trades: Bank Nifty for bn_selective, NIFTY for every
+    other strategy of this runner. Positions and contracts are filtered by it, so a Bank Nifty position read as
+    NIFTY would look flat. Set every cycle: one adapter serves an account whose strategy may have changed."""
+    adapter = _ensure_connected_adapter(user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
+    if adapter is not None and hasattr(adapter, "use_segment"):
+        want = "BANKNIFTY" if svc.get_config(user_id, conn_id, "strategy_version") == "bn_selective" else "NIFTY"
+        if getattr(adapter, "_underlying", "NIFTY") != want:
+            adapter.use_segment("NFO", want)
+            if hasattr(adapter, "warm_symbols"):
+                adapter.warm_symbols()          # the contract list is in memory before any order needs it
+    return adapter
+
+
 def _ensure_account_adapter(user_id: str, conn_id: str, *, adapters: dict, adapter_factory=None):
     row = svc.get_connection(user_id, conn_id)
     adapter = adapters.get(conn_id)
@@ -1362,7 +1376,7 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
         if (st.get("position") or "NONE").upper() == "OPEN" and not int(
             st.get("virtual") or 0
         ):
-            adapter = _ensure_connected_adapter(
+            adapter = _strategy_adapter(
                 user_id, conn_id, adapters=adapters,
                 adapter_factory=adapter_factory,
             )
@@ -1394,13 +1408,18 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
     dry_run = mode == ex.Mode.DRY_RUN
 
     # Build + connect at boot, then verify cached sessions each cycle.
-    adapter = _ensure_connected_adapter(
+    adapter = _strategy_adapter(
         user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
     if adapter is None:
         return
 
     if svc.get_config(user_id, conn_id, "strategy_version") == "nifty_omega":
         from live.nifty_omega_runner import execute
+        if not is_killed(user_id, conn_id):
+            execute(user_id, conn_id, adapter, _now_ist(), dry_run)
+        return
+    if svc.get_config(user_id, conn_id, "strategy_version") == "bn_selective":
+        from live.bn_selective_runner import execute
         if not is_killed(user_id, conn_id):
             execute(user_id, conn_id, adapter, _now_ist(), dry_run)
         return

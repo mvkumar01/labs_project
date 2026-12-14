@@ -102,6 +102,9 @@ def expected_decision_abi(strategy_version) -> str:
     if strategy_version == "nifty_omega":
         from live.engine.nifty_omega import V2_ABI
         return V2_ABI
+    if strategy_version == "bn_selective":
+        from live.engine.bn_selective import ABI
+        return ABI
     if gold_v2.selected(strategy_version):
         return gold_v2.ABI
     if crudem.selected(strategy_version):
@@ -482,7 +485,7 @@ _RETRIABLE_EXIT_STATUSES = {"FAILED", "GATE_BLOCKED", "PENDING"}
 # Only a definitive "no" steps down: an uncertain transport outcome may have
 # placed the order (re-sending could double it), and a throttle or an IOC
 # no-fill is not about size.
-FREEZE_QTY = {"NIFTY": 1800, "SENSEX": 1000}   # Angel instrument master, 2026-10-02
+FREEZE_QTY = {"NIFTY": 1800, "SENSEX": 1000, "BANKNIFTY": 600}   # Angel instrument master, 2026-10-02
 LOT_STEP_DOWN_MAX = 4
 _SIZE_REJECTION = re.compile(
     r"quantit|\bqty\b|freeze|margin|fund|insufficient|exposure|\blots?\b", re.I)

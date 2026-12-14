@@ -8,7 +8,7 @@ from live.engine import proposer_engine as pe
 from tests.test_configure_strategy import CONN_ID, CSRF_TOKEN, USER_ID, _set_strategy, _strategy_pair
 from tests.test_configure_strategy import client  # noqa: F401
 
-KEEP = {"gold_cci_v2", "crudem_combo_v1", "champion_v214e", "proposer_sensex_v45",
+KEEP = {"bn_selective", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", "proposer_sensex_v45",
         "oi_unwind_nifty", "oi_unwind_sensex", "nifty_scalper_v3_reverse", "nifty_omega",
         "nifty_scalper_v5_guard"}
 

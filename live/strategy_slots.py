@@ -195,6 +195,8 @@ def view(adapter, user_id: str, conn_id: str, cache: dict):
         v._read_cache = {}
     if isinstance(getattr(adapter, "_token_cache", None), dict):
         v._token_cache = dict(adapter._token_cache)
+    if isinstance(getattr(adapter, "_symbol_cache", None), dict):
+        v._symbol_cache = dict(adapter._symbol_cache)
     if hasattr(adapter, "net_positions"):
         v.get_position = types.MethodType(lambda self: slot_position(self, user_id, conn_id), v)
     if hasattr(adapter, "available_funds"):
@@ -211,7 +213,7 @@ ACCOUNT_KILL_KEY = "account_kill_switch"       # on the connection's own id; 1 =
 MANUAL_EXIT_KEY = "manual_exit"                # on the slot: the entry_time of the open position to close
 # Strategies whose runner takes a manual exit (the Proposer runner and Nifty Omega). The Alpha v2.x replay presets
 # follow a paper replay and are left out: a manual exit there would put live out of step with it.
-MANUAL_EXIT_ENGINES = ("proposer", "nifty_omega", "crudem_combo")
+MANUAL_EXIT_ENGINES = ("proposer", "nifty_omega", "crudem_combo", "bn_selective")
 INTENT_TTL_S, WAIT_MAX_S, GRACE_S, POLL_S = 60.0, 15.0, 0.3, 0.25
 _claimed: set = set()
 
@@ -329,11 +331,29 @@ def account_loss_ok(user_id: str, conn_id: str, dry_run: bool = False, conn=None
     return float(row[0] or 0) > -cap
 
 
+def _read_as(adapter, index: str):
+    """The adapter filtering positions by `index` (it reads one underlying at a time); the original is untouched."""
+    import copy
+    if not hasattr(adapter, "_underlying"):
+        return adapter
+    v = copy.copy(adapter)
+    v._underlying = index
+    if hasattr(adapter, "_segment"):
+        v._segment = "BFO" if index == "SENSEX" else "NFO"
+    if isinstance(getattr(adapter, "_read_cache", None), dict):
+        v._read_cache = {}
+    return v
+
+
 def account_mismatches(account_adapter, user_id: str, conn_id: str, conn=None) -> list[dict]:
-    """Contracts where the broker's net quantity differs from the sum the account's slots hold OPEN (real positions).
-    For the status page; never blocks anything. A broker read failure raises."""
-    broker = {p.symbol: int(p.qty or 0) for p in account_adapter.net_positions()}
-    held = open_holdings(user_id, conn_id, conn=conn)
+    """Index option contracts where the broker's net quantity differs from the sum the account's slots hold OPEN
+    (real positions). For the status page; never blocks anything. A broker read failure raises. Gold and crude
+    futures are checked by their own runners and left out here."""
+    broker: dict[str, int] = {}
+    for index in ("NIFTY", "BANKNIFTY", "SENSEX"):
+        broker.update({p.symbol: int(p.qty or 0) for p in _read_as(account_adapter, index).net_positions()})
+    held = {s: q for s, q in open_holdings(user_id, conn_id, conn=conn).items()
+            if s.upper().startswith(("NIFTY", "BANKNIFTY", "SENSEX"))}
     return [{"symbol": s, "broker_qty": broker.get(s, 0), "slots_qty": held.get(s, 0)}
             for s in sorted(set(broker) | set(held)) if broker.get(s, 0) != held.get(s, 0)]
 

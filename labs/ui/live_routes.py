@@ -78,7 +78,7 @@ SUPPORTED_BROKERS = {
     },
 }
 
-LOT_SIZES = {"NIFTY": 65, "BANKNIFTY": 15, "SENSEX": 20}
+LOT_SIZES = {"NIFTY": 65, "BANKNIFTY": 30, "SENSEX": 20}
 
 # No lot ceiling (operator, 2026-10-02). One order cannot exceed the exchange freeze
 # quantity (SENSEX 1,000 / NIFTY 1,800 units): the bots size an entry down to it, and
@@ -555,6 +555,8 @@ def select_broker(broker):
 # with the strategy version it enables the corresponding overlay).
 STRATEGY_PRESETS = {
     "nifty_omega": ("nifty_omega", "nifty_omega"),
+    # The bn_selective paper book on Bank Nifty monthly options (live/engine/bn_selective.py).
+    "bn_selective": ("bn_selective", "bn_selective"),
     "gold_cci_v2": ("gold_cci", "gold_cci_v2"),
     "crudem_combo_v1": ("crudem_combo", "crudem_combo_v1"),
     "legacy_v211":   ("signal_engine",   "hybrid_alpha_v28"),
@@ -596,6 +598,8 @@ SENSEX_V45_FLOORS = {
 }
 STRATEGY_LABELS = {
     "nifty_omega": "Nifty Omega V2",
+    "bn_selective": ("Bank Nifty Selective (alpha crossing that lands at 60+; one trade a day; 200-point stop, "
+                     "trail 50 after 100; ATM monthly option)"),
     "gold_cci_v2": "Gold CCI V2 (GOLD futures short; 3% daily net target; bullish entry filter)",
     "crudem_combo_v1": "CRUDEOILM Combo (six rules, long and short; stop at Angel One, flat 23:29)",
     "legacy_v211":   "Alpha v2.11 (legacy)",
@@ -628,7 +632,7 @@ NIFTY_SCALPER_PRESETS = ("nifty_scalper_v1", "nifty_scalper_v3", "nifty_scalper_
 # its code, engine version and KNOWN_VERSIONS entry stay, an account already on it keeps it (shown and saveable), and
 # adding its key here brings it back.
 # Nifty Scalper V4 archived 2026-12-06 (Vipin: "disable only Nifty Scalper V4 live"; V5 guard replaces it).
-ACTIVE_PRESETS = ("nifty_omega", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45,
+ACTIVE_PRESETS = ("nifty_omega", "bn_selective", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45,
                   "nifty_scalper_v5_guard",
                   "nifty_scalper_v3_reverse", "oi_unwind_nifty", "oi_unwind_sensex")
 
@@ -732,6 +736,8 @@ def _current_strategy_preset(user_id: str, conn_id: str) -> str:
     sv = svc.get_config(user_id, conn_id, "strategy_version")
     if de == "nifty_omega" and sv == "nifty_omega":
         return "nifty_omega"
+    if de == "bn_selective" and sv == "bn_selective":
+        return "bn_selective"
     if de == "gold_cci" and sv == "gold_cci_v2":
         return "gold_cci_v2"
     if de == "crudem_combo" and sv == "crudem_combo_v1":

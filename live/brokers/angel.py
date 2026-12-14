@@ -470,6 +470,20 @@ class AngelAdapter(BrokerAdapter):
             "type": m.group("typ"),
         }
 
+    def _parse_kite_symbol(self, symbol: str) -> dict | None:
+        """Strike, type and expiry of a Kite index option symbol of this connection's underlying, or None when the
+        symbol is not one this adapter translates (looked up by its exact name instead).
+
+        Bank Nifty lists monthly contracts only (BANKNIFTY26DEC59500PE): the expiry month names the contract, so a
+        holiday-shifted expiry day needs no calendar here."""
+        if self._underlying != "BANKNIFTY":
+            return self._parse_zerodha_nifty_symbol(symbol)
+        m = re.match(r"^BANKNIFTY(\d{2})([A-Z]{3})(\d{5})(CE|PE)$", str(symbol).strip().upper())
+        if not m:
+            return None
+        return {"expiry": m.group(1) + m.group(2), "month": f"{m.group(2)}20{m.group(1)}",
+                "strike": int(m.group(3)), "type": m.group(4)}
+
     @staticmethod
     def _angel_expiry_from_zerodha(code: str) -> str | None:
         code = str(code).strip().upper()
@@ -506,12 +520,13 @@ class AngelAdapter(BrokerAdapter):
         cached = self._symbol_cache.get(symbol)
         if cached:
             return cached
-        parsed = self._parse_zerodha_nifty_symbol(symbol)
+        parsed = self._parse_kite_symbol(symbol)
+        by_month = bool(parsed and parsed.get("month"))
         target_expiry = (
             self._angel_expiry_from_zerodha(parsed["expiry"])
-            if parsed else None
+            if parsed and not by_month else None
         )
-        if parsed and not target_expiry:
+        if parsed and not target_expiry and not by_month:
             # Matching "any expiry" would pick an arbitrary contract.
             raise RuntimeError(
                 f"cannot decode expiry {parsed['expiry']!r} of {symbol} -- entry refused")
@@ -582,6 +597,8 @@ class AngelAdapter(BrokerAdapter):
                 continue
             if target_expiry and str(ins.get("expiry") or "").upper() != target_expiry:
                 continue
+            if parsed.get("month") and not str(ins.get("expiry") or "").upper().endswith(parsed["month"]):
+                continue
             token = str(ins.get("token") or "")
             if token:
                 candidates.append({
@@ -590,6 +607,8 @@ class AngelAdapter(BrokerAdapter):
                     "expiry": str(ins.get("expiry") or ""),
                     "lotsize": _lotsize(ins),
                 })
+        if candidates and parsed.get("month") and len({c["expiry"] for c in candidates}) > 1:
+            raise RuntimeError(f"{symbol} matches more than one expiry -- entry refused")
         if candidates:
             candidates.sort(key=lambda x: x["expiry"])
             return {"symbol": candidates[0]["symbol"], "token": candidates[0]["token"],

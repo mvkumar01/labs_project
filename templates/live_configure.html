@@ -71,6 +71,13 @@
             {% endfor %}
           </select>
           <div class="hint">Every trade is tagged with the selected strategy so PnL can be filtered by it. Position and order status are checked with the broker when local records need refreshing.</div>
+          <div class="hint" id="bn-selective-help" {{ '' if strategy == 'bn_selective' else 'hidden' }}>
+            Bank Nifty Selective: buys the at-the-money Bank Nifty monthly option (1 lot = {{ lot_sizes.BANKNIFTY }}
+            qty) when alpha crosses +30 / −30 and lands at 60 or more, read every 5 minutes; nearly all entries are at
+            09:20. One trade a day, no entry after 15:15. Out at a 200-point Bank Nifty stop, 50 points behind the
+            best price once 100 ahead, alpha ±100 in favour or 30 against, or 15:25. The lots are a maximum: fewer are
+            bought when the strategy's share of free funds does not cover them.
+          </div>
           <div class="hint" id="crudem-help" {{ '' if strategy == 'crudem_combo_v1' else 'hidden' }}>
             CRUDEOILM Combo: Angel One MCX CRUDEOILM futures (10 barrels per lot), long and short, fixed lots.
             Market data comes from Zerodha. Each entry is an IOC limit; the stop then rests at Angel One as a
@@ -126,6 +133,7 @@
             const updateSizing = () => {
               document.getElementById('gold-v2-help').hidden = s.value !== 'gold_cci_v2';
               document.getElementById('crudem-help').hidden = s.value !== 'crudem_combo_v1';
+              document.getElementById('bn-selective-help').hidden = s.value !== 'bn_selective';
               const proposer = proposerPresets.includes(s.value);
               sizingField.hidden = !proposer;
               lotsLabel.textContent = proposer && sizingMode.value === 'dynamic' ? 'Maximum lots' : 'Number of lots';
