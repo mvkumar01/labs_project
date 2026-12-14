@@ -14,7 +14,7 @@ from labs.ui import live_routes
 from live import live_executor as ex, live_service as svc, proposer_runner as pr
 from live.engine import proposer_engine as pe, vix_gate as vg
 from tests.test_nifty_scalper_v1 import NOW, cycle, setup_nifty
-from tests.test_proposer_live import USER, CONN, db  # noqa: F401
+from tests.test_proposer_live import USER, CONN, FakeFeed, _p, db  # noqa: F401
 
 G = pe.STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD
 
@@ -132,3 +132,59 @@ def test_runner_holds_after_a_net_loss(db, monkeypatch):  # noqa: F811
                           trades_fn=lambda *a: (trades, trades)) == (vg.REASON_ONE_LOSS, None)
     assert pr.guard_block(USER, CONN, NOW.date().isoformat(), True, NOW, ctx,
                           trades_fn=lambda *a: (trades[:1], trades[:1])) == (None, 14.0)
+
+
+# ───────────────────────────────────── decided on the print's slot, as paper ──
+DAY = datetime(2026, 12, 8)
+SLOT = DAY.replace(hour=9, minute=46, second=25)
+
+
+def test_the_slot_of_a_print():
+    c3 = pr.PRINT_CLOCK_3MIN
+    for late in (0, 1, 9, 59):
+        assert pr.print_slot((SLOT + timedelta(seconds=late)).isoformat(), c3) == SLOT
+    assert pr.print_slot(DAY.replace(hour=9, minute=22, second=24).isoformat(), c3) is None
+    assert pr.print_slot(SLOT.isoformat(), pr.PRINT_CLOCK_5MIN) is None and pr.print_slot(None, c3) is None
+
+
+class SlotMarket:
+    def __init__(self, price):
+        self.price, self.asked = price, []
+
+    def spot_at(self, when, profile):
+        self.asked.append((when, profile.underlying))
+        return self.price
+
+
+def test_a_late_cycle_judges_the_entry_on_the_slots_price():
+    snap, c3 = _print(SLOT + timedelta(seconds=2)), pr.PRINT_CLOCK_3MIN
+    m = SlotMarket(25972.1)
+    assert pr.entry_view(snap, c3, SLOT + timedelta(seconds=9), 25959.0, m, pr.NIFTY_I) == (SLOT, 25972.1)
+    assert m.asked == [(SLOT, "NIFTY")]
+    now = SLOT + timedelta(seconds=9)
+    assert pr.entry_view(snap, c3, now, 25959.0, SlotMarket(None), pr.NIFTY_I) == (now, 25959.0)    # no tick then
+    assert pr.entry_view(snap, c3, now, 25959.0, object(), pr.NIFTY_I) == (now, 25959.0)             # REST market
+    assert pr.entry_view(snap, pr.PRINT_CLOCK_5MIN, now, 25959.0, m, pr.NIFTY_I) == (now, 25959.0)
+    old = SLOT + timedelta(seconds=61)
+    assert pr.entry_view(snap, c3, old, 25959.0, m, pr.NIFTY_I) == (old, 25959.0)
+
+
+def test_runner_filters_strike_and_stop_use_the_slots_price(db, monkeypatch):  # noqa: F811
+    ctx, market, feed = _guard_setup(monkeypatch, 15.0)
+    feed, slot, seen = FakeFeed(_p(asof=NOW.replace(second=26))), NOW.replace(second=25), []
+    monkeypatch.setattr(pr, "entry_block", lambda now, side, spot, cache: seen.append((now, spot)))
+    at = market.spots()["NIFTY"] + 7.0
+    market.spot_at = lambda when, profile: at
+    assert cycle(ctx, market, feed)
+    assert seen == [(slot, at)] and svc.get_trade_state(USER, CONN)["entry_spot"] == at
+
+
+def test_the_flat_loop_wakes_on_the_slot():
+    class F:
+        def __init__(self, clock, due):
+            self.clock, self.next_due = clock, due
+    c3, c5 = pr.PRINT_CLOCK_3MIN, pr.PRINT_CLOCK_5MIN
+    now = SLOT - timedelta(seconds=0.6)
+    assert pr.flat_rest([F(c5, now + timedelta(seconds=0.1)), F(c3, SLOT)], now) == pytest.approx(0.6)
+    assert pr.flat_rest([F(c3, SLOT)], SLOT - timedelta(seconds=30)) == pr.POLL_FLAT_S
+    assert pr.flat_rest([F(c3, SLOT), F(c5, None)], SLOT + timedelta(seconds=1)) == pr.POLL_FLAT_S   # due now or past

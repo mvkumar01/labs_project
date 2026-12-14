@@ -205,3 +205,21 @@ def test_heartbeat_written_at_most_every_two_seconds(monkeypatch):
     assert pr.process_connection("u", "c", ctx=ctx, feed=None, market=None, now=None) is False
     assert pr.process_connection("u", "c", ctx=ctx, feed=None, market=None, now=None) is False
     assert len(calls) == 2               # a failed claim is retried, never remembered
+
+
+def test_index_price_at_an_earlier_second():
+    made, clock, wall = [], Clock(), Clock()
+    feed = tf.TickFeed(lambda: ("k", "t"), ticker_factory=lambda *a: made.append(FakeTicker(*a)) or made[-1],
+                       clock=clock, wall=wall)
+    feed.watch(1, always=True)
+    feed.watch(2)
+    for ltp in (100.0, 101.0, 102.0):
+        feed._on_ticks(made[0], [_tick(1, ltp), _tick(2, ltp)])
+        wall.t += 1.0                                          # ticks at 1000, 1001 and 1002
+    assert feed.price_at(1, 1001.0) == 101.0 and feed.price_at(1, 1001.9) == 101.0      # the last one by then
+    assert feed.price_at(1, 1004.5) == 102.0 and feed.price_at(1, 1004.6) is None       # too old by then
+    assert feed.price_at(1, 999.9) is None                                               # before the first
+    assert feed.price_at(2, 1001.0) is None                    # options are not kept
+    wall.t = 1000.0 + tf.HISTORY_S + 1.5
+    feed._on_ticks(made[0], [_tick(1, 103.0)])
+    assert feed.price_at(1, 1001.0) is None and feed.price_at(1, 1002.0) == 102.0        # 90 s are kept

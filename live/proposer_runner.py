@@ -291,6 +291,10 @@ class TickMarket(KiteMarket):
         self._count("rest")
         return super().spots()
 
+    def spot_at(self, when: datetime, profile: Instrument) -> float | None:
+        """The index at IST second `when` (the last 90 s) from the ticks, or None."""
+        return self.feed.price_at(profile.kite_token, when.replace(tzinfo=IST).timestamp())
+
     def quote(self, symbol: str, profile: Instrument = SENSEX_I) -> dict | None:
         key = f"{profile.segment}:{symbol}"
         token = self._tokens.get(key)
@@ -869,6 +873,29 @@ class ProposerConnection:
         return day_gross, book_gross, sum(1 for t in today if float(t.get("gross_pnl") or 0) < 0)
 
 
+def print_slot(asof: str | None, clock: str) -> datetime | None:
+    """The fixed slot a print of `clock` belongs to; None for a clock without slots."""
+    first = PRINT_SLOT_FIRST.get(clock)
+    if first is None or not asof:
+        return None
+    at = datetime.fromisoformat(asof)
+    start = datetime.combine(at.date(), first)
+    return None if at < start else start + timedelta(seconds=(at - start).total_seconds() // PRINT_GAP_S[clock] * PRINT_GAP_S[clock])
+
+
+def entry_view(snap: dict, clock: str, now: datetime, spot: float | None, market, profile: Instrument
+               ) -> tuple[datetime, float | None]:
+    """(time, index price) a fresh entry is judged on: the print's own slot, as the paper book judges it, however many
+    seconds later this cycle runs. 8 Dec 2026: one second moved the index across a filter and the entry by 15 minutes.
+    The present moment when the print is not from a slot, is old, or the ticks do not reach back to it."""
+    slot = print_slot(snap.get("x5_asof"), clock)
+    read = getattr(market, "spot_at", None)
+    if slot is None or read is None or not 0 <= (now - slot).total_seconds() <= SLOT_RESTART_LATE_S:
+        return now, spot
+    then = read(slot, profile)
+    return (slot, then) if then else (now, spot)
+
+
 def print_clock_for(strategy_version) -> str:
     return PRINT_CLOCK_BY_VERSION.get(str(strategy_version or ""), PRINT_CLOCK_5MIN)
 
@@ -1194,15 +1221,17 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
         if is_open and pc.engine.params.bar_exit:
             bars = session_bars.completed(now)
             closes, entry_idx = [b[1] for b in bars], entry_bar_index(bars, st.get("entry_time"))
+        if not is_open:
+            judged, spot = entry_view(snap, print_clock, now, spot, market, profile) if profile == NIFTY_I else (now, spot)
         if not is_open and pc.engine.params.with_day_pts:
-            move = day_move(session_bars.completed(now), getattr(feed, "open_ref", None))
+            move = day_move(session_bars.completed(judged), getattr(feed, "open_ref", None))
         # Nifty Scalper V4 at 2.5%: out early when NIFTY runs 25 points against within 180 s of the fill (on ticks).
         early = (pc.engine.early_adverse(now, entry_time_ist(st.get("entry_time")), pos, spot)
                  if is_open and pc.engine.params.early_adverse_pts > 0 else None)
         sig = early or pc.engine.evaluate(now, snap, pos, option_ltp=ltp, spot=spot,
                                           closes=closes, entry_idx=entry_idx, day_move=move)
         if sig.action == "ENTER" and not is_open and strategy in pe.ENTRY_BLOCK_VERSIONS:
-            why = entry_block(now, sig.side, spot, ctx.setdefault("entry_block_cpr", {}))
+            why = entry_block(judged, sig.side, spot, ctx.setdefault("entry_block_cpr", {}))
             if why:
                 log.info("entry held (%s): print %s %s %s, NIFTY %.2f | conn=%s", why, snap.get("x5_asof"),
                          snap.get("x5"), sig.side, spot, conn_id)
@@ -1384,6 +1413,12 @@ def _heartbeat_loop(task_id: str, stop: threading.Event) -> None:
         stop.wait(5)
 
 
+def flat_rest(feeds, now: datetime) -> float:
+    """Seconds to sleep with no position open: POLL_FLAT_S, or less to wake on a fixed print slot."""
+    due = [(f.next_due - now).total_seconds() for f in feeds if f.clock in PRINT_SLOT_FIRST and f.next_due is not None]
+    return min([POLL_FLAT_S, *(x for x in due if x > 0)])
+
+
 def run(task_id: str | None = None, max_cycles: int | None = None, adapter_factory=None,
         market: KiteMarket | None = None, feed: PredictorFeed | None = None, clock=now_ist,
         feed_3min: PredictorFeed | None = None) -> None:
@@ -1457,7 +1492,7 @@ def run(task_id: str | None = None, max_cycles: int | None = None, adapter_facto
                 if rest > 0:
                     time.sleep(rest)
             else:
-                time.sleep(POLL_OPEN_S if any_open else POLL_FLAT_S)
+                time.sleep(POLL_OPEN_S if any_open else flat_rest(feeds.values(), clock()))
     finally:
         stop.set()
         close = getattr(getattr(market, "feed", None), "close", None)

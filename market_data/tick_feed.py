@@ -6,15 +6,18 @@ path). A price older than STALE_S, or one never received, reads as None so the c
 its REST read - the feed can only make prices fresher, never block a decision."""
 from __future__ import annotations
 
+import bisect
 import logging
 import threading
 import time
+from collections import deque
 
 log = logging.getLogger(__name__)
 
 STALE_S = 2.5                 # an older tick is not trusted: the REST read is used instead
 IDLE_S = 600.0                # an option nobody asked about for this long is unsubscribed
 FORBIDDEN_BACKOFF_S = 300.0   # a rejected session is not retried until then (or a new token)
+HISTORY_S = 90.0              # an index token's prices are kept this long, to read one at an earlier second
 RECONNECT_AFTER_S = 120.0     # a socket down this long is replaced, whatever its own retries are doing
 
 
@@ -48,10 +51,12 @@ def _open(ticker) -> None:
 
 
 class TickFeed:
-    def __init__(self, credentials, ticker_factory=None, clock=time.monotonic):
+    def __init__(self, credentials, ticker_factory=None, clock=time.monotonic, wall=time.time):
         self._credentials = credentials          # () -> (api_key, access_token)
         self._factory = ticker_factory or _kite_ticker
         self._clock = clock
+        self._wall = wall
+        self._history: dict[int, deque] = {}     # always-watched tokens: (wall second, last price)
         self._lock = threading.Lock()
         self._prices: dict[int, tuple[float, float | None, float | None, float | None]] = {}
         self._wanted: dict[int, float | None] = {}   # token -> last asked (None = always)
@@ -69,6 +74,13 @@ class TickFeed:
         if p is None or self._clock() - p[0] > max_age:
             return None
         return {"ltp": p[1], "bid": p[2], "ask": p[3]}
+
+    def price_at(self, token: int, when: float, max_age: float = STALE_S) -> float | None:
+        """The last price at or before wall second `when`, no older than `max_age` then; None when not known."""
+        with self._lock:
+            hist = list(self._history.get(int(token)) or ())
+        k = bisect.bisect_right(hist, when, key=lambda h: h[0]) - 1
+        return hist[k][1] if k >= 0 and when - hist[k][0] <= max_age else None
 
     def live(self) -> bool:
         return self._ticker is not None and self._connected
@@ -170,7 +182,7 @@ class TickFeed:
             ws.set_mode(ws.MODE_FULL, tokens)
 
     def _on_ticks(self, ws, ticks) -> None:
-        now = self._clock()
+        now, wall = self._clock(), self._wall()
         with self._lock:
             for t in ticks or []:
                 token = t.get("instrument_token")
@@ -179,6 +191,11 @@ class TickFeed:
                 depth = t.get("depth") or {}
                 self._prices[int(token)] = (now, float(t.get("last_price") or 0) or None,
                                             _best(depth.get("buy"), max), _best(depth.get("sell"), min))
+                if self._wanted.get(int(token), 0.0) is None and t.get("last_price"):
+                    hist = self._history.setdefault(int(token), deque())
+                    hist.append((wall, float(t["last_price"])))
+                    while wall - hist[0][0] > HISTORY_S:
+                        hist.popleft()
         self.ticked.set()
 
     def _on_error(self, ws, code, reason) -> None:
