@@ -527,6 +527,12 @@ def process(user: str, cid: str, *, adapters: dict, now=None, series=None) -> No
         adapter = CrudemAngelAdapter(user_id=user, conn_id=cid, creds=creds)
         adapter.connect()
         adapters[cache_key] = adapter
+    elif (now.weekday() < 5 and cr.SESSION_OPEN <= now.time() < cr.SESSION_END and not adapter.is_connected()):
+        # Angel's login expires overnight. Without a new one every account read fails, so the margin stays unknown and
+        # each entry is skipped (11 - 14 Dec 2026). is_connected() asks the broker at most every 15 s.
+        log.warning("broker session expired; logging in again | conn=%s", cid)
+        adapter.connect()
+        _runtime.get(cid, {}).pop("margin_at", None)      # read the margin again now, not at the next refresh
     conn = get_live_conn()
     try:
         ensure_schema(conn)

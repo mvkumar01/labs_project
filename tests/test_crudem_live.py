@@ -100,6 +100,8 @@ def conn(monkeypatch):
     svc.set_config(USER, CID, "strategy_version", cc.VERSION, c)
     svc.set_config(USER, CID, "decision_engine", cc.ENGINE, c)
     monkeypatch.setattr(r, "notify_telegram", lambda text: True)
+    # the entry window is checked against the wall clock: without this the tests only pass on the day of NOW
+    monkeypatch.setattr(r, "now_ist", lambda: NOW + timedelta(seconds=1))
     # the executor's own gates are tested elsewhere; here the order path behind them is
     monkeypatch.setattr(ex, "evaluate_all", lambda *a, **k: [])
     monkeypatch.setattr(ex, "all_passed", lambda gates: True)
@@ -486,6 +488,33 @@ def test_no_entry_outside_hours(conn, monkeypatch, now):
 
 
 # -- contract and selection -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("at, alive, logins", [
+    (NOW, False, 1), (NOW, True, 0),                                     # expired overnight / still good
+    (NOW.replace(hour=3), False, 0), (datetime(2026, 11, 7, 11, 0), False, 0)])  # no logins at night or on a Saturday
+def test_an_expired_broker_login_is_renewed_in_the_session(conn, monkeypatch, at, alive, logins):
+    class Session(Broker):
+        _creds, logins = {"k": 1}, 0
+
+        def is_connected(self):
+            return alive
+
+        def connect(self):
+            self.logins += 1
+    b = Session()
+    monkeypatch.setattr(ex, "get_mode", lambda *a: ex.Mode.LIVE_ARMED)
+    monkeypatch.setattr(svc, "get_connection", lambda *a: {"broker": "angel"})
+    monkeypatch.setattr(svc, "load_credentials", lambda *a: {"k": 1})
+    monkeypatch.setattr(r, "get_live_conn", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(r, "ensure_schema", lambda c: None)
+    monkeypatch.setattr(r, "load", lambda *a: {})
+    entered = []
+    monkeypatch.setattr(r, "enter", lambda *a: entered.append(r._runtime[CID].get("margin_at")))
+    monkeypatch.setitem(r._runtime, CID, {"margin_at": at, "margin": None})
+    r.process(USER, CID, adapters={"crudem:" + CID: b}, now=at)
+    assert b.logins == logins
+    assert entered == [None if logins else at]                           # a new login reads the margin again at once
+
+
 def test_contract_abi_is_what_the_gate_expects():
     assert ex.expected_decision_abi(cc.VERSION) == cc.ABI
 
