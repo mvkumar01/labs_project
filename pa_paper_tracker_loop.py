@@ -120,6 +120,13 @@ def main() -> None:
                   "sx_alpha": sx_alpha_tracker.run_live, "nna_v1": nna_tracker.run_live,
                   "oi_unwind": oi_unwind_tracker.run_live}
     print(f"[paper-loop] started {datetime.now(IST).isoformat()}", flush=True)
+    try:                          # a prepared one-time repair of stored days, before this process writes any
+        from labs.engine import ledger_repair
+        repaired = ledger_repair.apply()
+        if repaired is not None:
+            print(f"[paper-loop:ledger_repair] {repaired}", flush=True)
+    except Exception as exc:
+        print(f"[paper-loop:ledger_repair] error: {type(exc).__name__}: {exc}", flush=True)
     last_log = {
         "nifty": None,
         "alpha_v211b": None,
