@@ -7,6 +7,7 @@ market hours it idles. Designed for a PythonAnywhere always-on task.
 """
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+import os
 import sys
 import time as _time
 
@@ -16,8 +17,10 @@ sys.path.insert(0, str(BASE_DIR))
 IST = timezone(timedelta(hours=5, minutes=30))
 OPEN = time(9, 15)
 CLOSE = time(15, 40)          # a few min past 15:30 close to capture the last bar
+DAY_COMPLETE = time(15, 31)   # the collector's last minute is stored
 POLL_MARKET = 60             # seconds between refreshes during the session
 POLL_IDLE = 300              # seconds between checks when closed
+REST_SHARE, REST_MAX = 0.5, 300   # rest half as long as the round took (at most 5 min): the live bots share this machine
 # MCX books (CRUDEOIL) trade 09:00-23:30; run a few minutes past the close so the
 # session is replayed once more and frozen (crude tracker FINAL_AFTER = 23:40).
 MCX_OPEN = time(9, 0)
@@ -26,6 +29,15 @@ MCX_CLOSE = time(23, 50)
 
 def _in_session(now: datetime) -> bool:
     return now.weekday() < 5 and OPEN <= now.time() <= CLOSE
+
+
+def _round_due(now: datetime, last_round: datetime | None) -> bool:
+    """In the session, and once more after it when the day's last round began before the data was complete: rounds
+    take many minutes, so the first books of a round begun at 15:24 would otherwise never see the close."""
+    if _in_session(now):
+        return True
+    return (last_round is not None and last_round.date() == now.date() and now.time() > CLOSE
+            and last_round.time() < DAY_COMPLETE)
 
 
 def _in_mcx_session(now: datetime) -> bool:
@@ -149,9 +161,14 @@ def main() -> None:
         "crypto_trend": None,
         "tick_post_close": None,
     }
+    if hasattr(os, "nice"):
+        os.nice(10)               # paper only: the live bots go first where they share a processor
+    last_round = None
     while True:
         now = datetime.now(IST)
-        if _in_session(now):
+        round_wall, round_cpu = _time.monotonic(), _time.process_time()
+        if _round_due(now, last_round):
+            last_round = now
             for name, runner in (
                 ("nifty", run_nifty_day),
                 ("alpha_v211b", run_v211b_day),
@@ -304,7 +321,10 @@ def main() -> None:
                 last_log["crypto_trend"] = res
         except Exception as exc:
             print(f"[paper-loop:crypto_trend] error: {type(exc).__name__}: {exc}", flush=True)
-        _time.sleep(POLL_MARKET)
+        round_wall, round_cpu = _time.monotonic() - round_wall, _time.process_time() - round_cpu
+        if round_wall >= POLL_MARKET:
+            print(f"[paper-loop] round took {round_wall:.0f}s (cpu {round_cpu:.0f}s)", flush=True)
+        _time.sleep(min(REST_MAX, max(POLL_MARKET, REST_SHARE * round_wall)))
 
 
 if __name__ == "__main__":

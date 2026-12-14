@@ -30,6 +30,7 @@ the paper book (labs/engine/crudem_combo_tracker.py) imports it from here.
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -158,7 +159,7 @@ def resample(g: dict, tf: int) -> dict:
     o, h, l, c = (np.full(m, np.nan) for _ in range(4))
     ok = np.zeros(m, dtype=bool)
     valid = g["valid"]
-    if m:
+    if m and valid.any():
         bin_of = np.cumsum(change) - 1
         v = np.flatnonzero(valid)
         vb = bin_of[v]
@@ -167,10 +168,9 @@ def resample(g: dict, tf: int) -> dict:
         ok[vb[first]] = True
         o[vb[first]] = g["open"][v[first]]
         c[vb[last]] = g["close"][v[last]]
-        hi = pd.Series(g["high"][v]).groupby(vb).max()
-        lo = pd.Series(g["low"][v]).groupby(vb).min()
-        h[hi.index.to_numpy()] = hi.to_numpy()
-        l[lo.index.to_numpy()] = lo.to_numpy()
+        at = np.flatnonzero(first)                  # v is in time order, so each bin is one run
+        h[vb[first]] = np.maximum.reduceat(g["high"][v], at)
+        l[vb[first]] = np.minimum.reduceat(g["low"][v], at)
     close_ts = g["ts"][ends - 1] + np.timedelta64(1, "m") if m else np.array([], dtype="datetime64[m]")
     # for each base bar, the last bin complete by the close of that base bar (-1: none)
     mapping = np.searchsorted(close_ts, g["ts"] + np.timedelta64(1, "m"), side="right") - 1 if m \
@@ -189,10 +189,42 @@ def broadcast(x: np.ndarray, mapping: np.ndarray) -> np.ndarray:
 
 
 # -------------------------------------------------------------- indicators ---
+# The bar-by-bar loops below only ever look back, so a live runner that asks again every minute need not walk
+# 60 days of finished bars again. Inside ``LiveCheck`` (and nowhere else) each loop resumes from the state it had
+# before the last bar of the previous call - after checking that every earlier input is unchanged, else it starts over.
+_resume = threading.local()
+
+
+def _kept(key: tuple, x: np.ndarray):
+    """(bars kept, their output, the loop's state after them) of this loop's previous call."""
+    memo = getattr(_resume, "memo", None)
+    if memo is None:
+        return None, 0, None, None
+    _resume.call += 1
+    slot = (_resume.call, *key)
+    old = memo.get(slot)
+    if old is not None:
+        k, px, out, state = old
+        if k <= x.shape[0] and np.array_equal(px, x[:k], equal_nan=True):
+            return slot, k, out, state
+    return slot, 0, None, None
+
+
+def _keep(slot, x: np.ndarray, out: np.ndarray, k: int, state) -> None:
+    if slot is not None:
+        _resume.memo[slot] = (k, x[:k].copy(), out[:k].copy(), state)
+
+
 def sma(x: np.ndarray, n: int) -> np.ndarray:
     out = np.full(x.shape[0], np.nan)
-    s, cnt = 0.0, 0
-    for i in range(x.shape[0]):
+    slot, k, kept, state = _kept(("sma", n), x)
+    s, cnt = state or (0.0, 0)
+    if k:
+        out[:k] = kept
+    last = x.shape[0] - 1
+    for i in range(k, x.shape[0]):
+        if i == last:
+            state = (s, cnt)
         if math.isfinite(x[i]):
             s += x[i]
             cnt += 1
@@ -203,14 +235,22 @@ def sma(x: np.ndarray, n: int) -> np.ndarray:
                 cnt -= 1
         if cnt == n:
             out[i] = s / n
+    if k <= last:
+        _keep(slot, x, out, last, state)
     return out
 
 
 def ewm_seeded(x: np.ndarray, alpha: float, n: int) -> np.ndarray:
     """EMA-style recursion seeded with the SMA of the first n consecutive finite values."""
     out = np.full(x.shape[0], np.nan)
-    run, s, seeded, prev = 0, 0.0, False, 0.0
-    for i in range(x.shape[0]):
+    slot, k, kept, state = _kept(("ewm", alpha, n), x)
+    run, s, seeded, prev = state or (0, 0.0, False, 0.0)
+    if k:
+        out[:k] = kept
+    last = x.shape[0] - 1
+    for i in range(k, x.shape[0]):
+        if i == last:
+            state = (run, s, seeded, prev)
         v = x[i]
         if not seeded:
             if math.isfinite(v):
@@ -225,6 +265,8 @@ def ewm_seeded(x: np.ndarray, alpha: float, n: int) -> np.ndarray:
         elif math.isfinite(v):
             prev = alpha * v + (1.0 - alpha) * prev
             out[i] = prev
+    if k <= last:
+        _keep(slot, x, out, last, state)
     return out
 
 
@@ -256,7 +298,10 @@ def rolling_min(x, n):
 def rolling_std(x: np.ndarray, n: int) -> np.ndarray:
     """Population standard deviation, summed in bar order as the engine does."""
     out = np.full(x.shape[0], np.nan)
-    for i in range(n - 1, x.shape[0]):
+    slot, k, kept, _ = _kept(("std", n), x)
+    if k:
+        out[:k] = kept
+    for i in range(max(n - 1, k), x.shape[0]):
         s, ok = 0.0, True
         for j in range(i - n + 1, i + 1):
             if not math.isfinite(x[j]):
@@ -269,6 +314,8 @@ def rolling_std(x: np.ndarray, n: int) -> np.ndarray:
         for j in range(i - n + 1, i + 1):
             q += (x[j] - mu) ** 2
         out[i] = math.sqrt(q / n)
+    if k < x.shape[0]:
+        _keep(slot, x, out, x.shape[0] - 1, None)
     return out
 
 
@@ -494,13 +541,18 @@ def replay(frame: pd.DataFrame, start: date | str, cutoff: datetime | None = Non
     "signals"}``: the combination's trades, each member's own trades, and every trigger event of
     every member with its outcome."""
     g = build_bars(frame, cutoff)
+    if g["n"] < 2:
+        return {"grid": g, "trades": [], "members": {m.cid: [] for m in MEMBERS}, "signals": []}
+    members, signals = grid_members(g, start, end)
+    return _merge(g, members, signals)
+
+
+def grid_members(g: dict, start: date | str, end: date | str | None = None, sim=simulate) -> tuple[dict, list]:
+    """Every member's own trades and trigger events over a grid of at least two bars."""
     start = date.fromisoformat(str(start)[:10])
     end = date.fromisoformat(str(end)[:10]) if end is not None else None
     in_range = np.array([d >= start and (end is None or d <= end) for d in g["days"]], dtype=bool) & g["day_ok"]
     n = g["n"]
-    empty = {"grid": g, "trades": [], "members": {m.cid: [] for m in MEMBERS}, "signals": []}
-    if n < 2:
-        return empty
     window = in_range[g["day_id"]]
     eligible = entry_ok(g) & window
     eligible[:-1] &= window[1:]
@@ -525,7 +577,7 @@ def replay(frame: pd.DataFrame, start: date | str, cutoff: datetime | None = Non
                 else:
                     dist = float(g["open"][x + 1]) * m.stop_value / 100.0 if m.stop_kind == "pct" \
                         else float(atr5[x]) * m.stop_value
-                    res = simulate(g, x, m.side, dist, m.target_r)
+                    res = sim(g, x, m.side, dist, m.target_r)
                     if res is None:
                         row["outcome"] = "no_stop_distance"
                     else:
@@ -547,7 +599,11 @@ def replay(frame: pd.DataFrame, start: date | str, cutoff: datetime | None = Non
                         row["outcome"] = "member_trade"
             signals.append(row)
         members[m.cid] = trades
+    return members, signals
 
+
+def _merge(g: dict, members: dict, signals: list) -> dict:
+    """The one-position combination of the members' trades, and what became of every event."""
     combo = list(members[MEMBERS[0].cid])
     blocked: dict[tuple[int, int], int] = {}
     for m in MEMBERS[1:]:
@@ -648,15 +704,107 @@ def pending_fires(frame: pd.DataFrame, start: date | str, cutoff: datetime) -> l
     probe = pd.concat([f, pd.DataFrame([{"ts": cutoff, "open": px, "high": px, "low": px, "close": px,
                                          "volume": 0.0}])], ignore_index=True)
     out = replay(probe, start, (cutoff + pd.Timedelta(minutes=1)).to_pydatetime())
+    return _fires_at(out["members"], cutoff)
+
+
+def _fires_at(members: dict, cutoff: pd.Timestamp) -> list[dict]:
     signal_ts = cutoff - pd.Timedelta(minutes=1)
     fires = []
     for m in MEMBERS:
-        for t in out["members"][m.cid]:
+        for t in members[m.cid]:
             if t["signal_ts"] == signal_ts:
                 fires.append({"cid": m.cid, "side": m.side, "stop_kind": m.stop_kind, "stop_value": m.stop_value,
                               "target_r": m.target_r, "signal_ts": signal_ts,
                               "atr_stop_dist": t["stop_dist"] if m.stop_kind == "atr" else None})
     return fires
+
+
+class LiveCheck:
+    """``pending_fires(stitch(parts, today)[0], start, cutoff)`` for a runner that asks every minute: the same answer
+    (tests/test_crudem_live_check.py compares them minute by minute) without redoing the finished days each time.
+
+    The finished days' grid, their closed trades and the indicators' running state are kept for the session; only
+    today's bars are read again. Anything unusual - a contract history that changed, a day that is not in the last
+    contract of the series - takes the full path."""
+
+    def __init__(self, start: date | str):
+        self.start, self.key = start, None
+        self.past: dict = {}
+        self.symbol = None
+        self.trades: dict = {}
+        self.memo: dict = {}
+
+    @staticmethod
+    def _split(parts: list, midnight: np.datetime64) -> tuple[tuple, list[int]]:
+        key, cuts = [], []
+        for sym, exp, df in parts:
+            k = int(np.searchsorted(df["ts"].to_numpy(), midnight))
+            cuts.append(k)
+            key.append((sym, exp, k, float(df["close"].iloc[k - 1]) if k else None, float(df["close"].iloc[0])))
+        return tuple(key), cuts
+
+    def _new_day(self, parts: list, today: date) -> None:
+        frame, rows = stitch(parts, today)
+        self.symbol, self.trades, self.memo = None, {}, {}
+        if not rows or rows[-1]["last"] != today.isoformat():
+            return
+        self.symbol = rows[-1]["contract"]
+        self.past = build_bars(frame[frame["ts"] < pd.Timestamp(today)])
+
+    def _simulate(self, g: dict, i: int, side: int, stop_dist: float, target_r: float) -> dict | None:
+        if i + 1 >= self.past["n"]:
+            return simulate(g, i, side, stop_dist, target_r)
+        key = (i, side, stop_dist, target_r)
+        if key not in self.trades:
+            self.trades[key] = simulate(g, i, side, stop_dist, target_r)
+        return self.trades[key]
+
+    def _grid(self, today_rows: pd.DataFrame, cutoff: pd.Timestamp) -> dict | None:
+        """``build_bars`` of the series up to ``cutoff`` plus the stand-in bar that is about to open."""
+        ts = today_rows["ts"].dt.floor("min")
+        f = today_rows.assign(ts=ts)[(ts < cutoff).to_numpy()].sort_values("ts", kind="stable")
+        if f.empty or f["ts"].iloc[-1] != cutoff - pd.Timedelta(minutes=1):
+            return None
+        px = float(f["close"].iloc[-1])
+        probe = pd.concat([f[["ts", "open", "high", "low", "close"]], pd.DataFrame(
+            [{"ts": cutoff, "open": px, "high": px, "low": px, "close": px}])], ignore_index=True)
+        t = build_bars(probe, (cutoff + pd.Timedelta(minutes=1)).to_pydatetime())
+        p = self.past
+        if t["days"].size != 1:
+            return None
+        n0, d0 = p["n"], p["days"].size
+        out = {c: np.concatenate([p[c], t[c]]) for c in
+               ("open", "high", "low", "close", "valid", "bar_in_day", "ts", "days", "day_ok", "valid_counts")}
+        return {**out, "day_id": np.concatenate([p["day_id"], t["day_id"] + d0]), "n": n0 + t["n"],
+                "n_known": n0 + t["n_known"], "live_day": None if t["live_day"] is None else d0}
+
+    def fires(self, parts: list, today: date, cutoff: datetime) -> list[dict]:
+        cutoff = pd.Timestamp(cutoff).floor("min")
+        minute = cutoff.hour * 60 + cutoff.minute
+        if cutoff.weekday() >= 5 or not SESSION_OPEN_MIN < minute <= SESSION_CLOSE_MIN:
+            return []
+        parts = [p for p in parts if len(p[2])]
+        if not parts:
+            return []
+        midnight = np.datetime64(today, "ns")
+        key, cuts = self._split(parts, midnight)
+        if (today, key) != self.key or self.symbol is None:
+            self._new_day(parts, today)
+            self.key = (today, key)
+        g = None
+        if self.symbol is not None and cutoff.date() == today and self.past["n"]:
+            k = next(i for i, p in enumerate(parts) if p[0] == self.symbol)
+            g = self._grid(parts[k][2].iloc[cuts[k]:], cutoff)
+            if g is None:
+                return []
+        if g is None:
+            return pending_fires(stitch(parts, today)[0], self.start, cutoff)
+        _resume.memo, _resume.call = self.memo, 0
+        try:
+            members, _ = grid_members(g, self.start, sim=self._simulate)
+        finally:
+            _resume.memo = None
+        return _fires_at(members, cutoff)
 
 
 def levels(member: Member, entry_price: float, atr_stop_dist: float | None = None) -> tuple[float, float, float]:

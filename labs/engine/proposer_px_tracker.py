@@ -812,6 +812,20 @@ def _book_before(conn: sqlite3.Connection, day: str, book: Book = PX) -> float:
     return float(row[0] or 0.0)
 
 
+# Today's summary of a book whose day is over early: banked at its target with the last trade closed SETTLED_AFTER ago.
+# It can take no more trades, so it is not replayed again until the close, when the full day is stored as before.
+SETTLED_AFTER = timedelta(minutes=10)
+SETTLED_UNTIL = time(15, 25)
+_settled: dict[tuple[str, str], dict] = {}
+
+
+def _day_settled(r: dict, book: Book) -> bool:
+    if book.reverse or not r["day_banked"] or not r["trades"] or any(not t.get("exit_ts") for t in r["trades"]):
+        return False
+    last = max(datetime.fromisoformat(t["exit_ts"]) for t in r["trades"])
+    return datetime.fromisoformat(r["through_ts"]) - last >= SETTLED_AFTER
+
+
 def run_day(trade_date: str | None = None, *, persist: bool = True,
             connection: sqlite3.Connection | None = None, now: datetime | None = None,
             book: Book = PX) -> dict:
@@ -820,6 +834,9 @@ def run_day(trade_date: str | None = None, *, persist: bool = True,
     from labs.engine import tick_replay
     now = now or datetime.now(IST)
     trade_date = trade_date or now.date().isoformat()
+    today = persist and trade_date == now.date().isoformat() and now.time() < SETTLED_UNTIL
+    if today and (book.key, trade_date) in _settled:
+        return dict(_settled[(book.key, trade_date)])
     own = connection is None
     conn = connection or get_conn()
     _ensure_tables(conn, book)
@@ -830,7 +847,10 @@ def run_day(trade_date: str | None = None, *, persist: bool = True,
                               ticks=ticks, iv_hist=iv_history(conn, book, trade_date) if book.key in IV_HALF_BOOKS else None)
         if persist:
             _persist(conn, result, book)
-        return {k: result[k] for k in ("trade_date", "status", "regime", "n_trades", "gross_rs", "net_rs")}
+        shown = {k: result[k] for k in ("trade_date", "status", "regime", "n_trades", "gross_rs", "net_rs")}
+        if today and _day_settled(result, book):
+            _settled[(book.key, trade_date)] = dict(shown)
+        return shown
     finally:
         if own:
             conn.close()

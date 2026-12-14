@@ -9,11 +9,15 @@ Canonical schema (consumed by Labs and AlphaIMB):
 import csv
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from config.labs_config import SHARED_LIVE_DIR
 from collector.instruments import build_option_symbols
 
 _BATCH_SIZE = 500  # Kite quote API limit per call
+# Kite also refuses a request whose address is too long ("400 Bad request"): 500 BANKNIFTY names make 15,000 characters,
+# and no BANKNIFTY chain was stored from 23 Nov to 14 Dec 2026. 500 NIFTY or SENSEX names (13,000 - 13,500) are accepted.
+_MAX_QUERY_CHARS = 13_800
 
 _HEADER = [
     "timestamp", "underlying", "tradingsymbol", "strike", "option_type",
@@ -48,6 +52,20 @@ def _parse_symbol(sym: str, underlying: str):
     return int(strike_s) if strike_s.isdigit() else 0, opt_type, expiry_s
 
 
+def _batches(full_symbols: list[str]) -> list[list[str]]:
+    """The symbols in quote calls Kite accepts: at most _BATCH_SIZE names and _MAX_QUERY_CHARS of query string."""
+    out: list[list[str]] = []
+    chars = 0
+    for sym in full_symbols:
+        size = len("i=&") + len(quote_plus(sym))
+        if not out or len(out[-1]) >= _BATCH_SIZE or chars + size > _MAX_QUERY_CHARS:
+            out.append([])
+            chars = 0
+        out[-1].append(sym)
+        chars += size
+    return out
+
+
 def collect_options(kite, underlying: str, spot: float, trade_date: str, ts: datetime) -> int:
     """
     Builds instrument list, fetches quotes in batches, appends rows to shared CSV.
@@ -61,8 +79,8 @@ def collect_options(kite, underlying: str, spot: float, trade_date: str, ts: dat
     full_symbols = [f"{exchange}:{s}" for s in symbols]
 
     quotes: dict = {}
-    for i in range(0, len(full_symbols), _BATCH_SIZE):
-        quotes.update(kite.quote(full_symbols[i:i + _BATCH_SIZE]))
+    for batch in _batches(full_symbols):
+        quotes.update(kite.quote(batch))
 
     path = _shared_csv_path(underlying, trade_date)
     _ensure_header(path)

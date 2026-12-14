@@ -465,14 +465,13 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
         return
     symbol, qty = front["tradingsymbol"], svc.get_lots(user, cid, conn) * eng.LOT_QTY
     prepare_margin(user, cid, runtime, adapter, symbol, qty, now, conn)
-    frame = series.frame(now)
-    if not len(frame) or frame["ts"].iloc[-1] < pd.Timestamp(cutoff) - pd.Timedelta(minutes=1):
+    if not series.ready(now):
         if now.second >= ENTRY_WINDOW_S:
             s["last_minute"] = cutoff.isoformat()
             save(conn, user, cid, s)
             conn.commit()
         return
-    fires = eng.pending_fires(frame, cr.START, cutoff)
+    fires = series.fires(now)
     s["last_minute"] = cutoff.isoformat()
     save(conn, user, cid, s)
     conn.commit()

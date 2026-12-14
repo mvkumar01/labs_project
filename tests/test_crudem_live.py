@@ -413,14 +413,20 @@ class FakeSeries:
     def front(self, now):
         return {"tradingsymbol": SYMBOL}
 
-    def frame(self, now):
-        return self.frame_
+    def ready(self, now):
+        return len(self.frame_) > 0
+
+    def fires(self, now):
+        return list(FIRES(now))
+
+
+FIRES = lambda now: []  # noqa: E731
 
 
 def fires(monkeypatch, *cids):
-    monkeypatch.setattr(r.eng, "pending_fires", lambda frame, start, cutoff: [
+    monkeypatch.setitem(globals(), "FIRES", lambda now: [
         {"cid": c, "atr_stop_dist": 40.0 if r.eng.MEMBER_BY_CID[c].stop_kind == "atr" else None,
-         "signal_ts": pd.Timestamp(cutoff) - pd.Timedelta(minutes=1)} for c in cids])
+         "signal_ts": pd.Timestamp(now).floor("min") - pd.Timedelta(minutes=1)} for c in cids])
 
 
 def go(conn, b, now, dry=False, series=None):

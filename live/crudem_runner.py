@@ -50,6 +50,7 @@ LOTS = 1
 QTY = LOTS * eng.LOT_QTY
 START = "2026-10-07"                  # first session the combination was not chosen on
 LOOKBACK_DAYS = 60
+SLOW_CHECK_S = 1.0                   # a signal check this slow is logged with its CPU time
 NEXT_CONTRACT_DAYS = 7
 SESSION_OPEN, SESSION_END = dtime(9, 0), dtime(23, 30)
 EOD_EXIT = dtime(23, 29)              # the back test exits at the close of the 23:29 bar
@@ -195,6 +196,7 @@ class Series:
         self.day: date | None = None
         self.frames: dict[str, pd.DataFrame] = {}
         self.contracts: list[dict] = []
+        self.check = eng.LiveCheck(START)
 
     def _load_day(self, now: datetime) -> None:
         start = now.date() - timedelta(days=LOOKBACK_DAYS)
@@ -246,11 +248,30 @@ class Series:
                 self.frames[c["tradingsymbol"]] = merged.drop_duplicates("ts", keep="last").sort_values("ts") \
                     .reset_index(drop=True)
 
+    def parts(self) -> list[tuple[str, date, pd.DataFrame]]:
+        return [(c["tradingsymbol"], date.fromisoformat(c["expiry"]), self.frames[c["tradingsymbol"]])
+                for c in self.contracts if self.frames.get(c["tradingsymbol"]) is not None
+                and len(self.frames[c["tradingsymbol"]])]
+
     def frame(self, now: datetime) -> pd.DataFrame:
-        parts = [(c["tradingsymbol"], date.fromisoformat(c["expiry"]), self.frames[c["tradingsymbol"]])
-                 for c in self.contracts if self.frames.get(c["tradingsymbol"]) is not None
-                 and len(self.frames[c["tradingsymbol"]])]
+        parts = self.parts()
         return eng.stitch(parts, now.date())[0] if parts else pd.DataFrame(columns=["ts", "open", "high", "low", "close"])
+
+    def ready(self, now: datetime) -> bool:
+        """Is the minute that has just closed in the contract traded today?"""
+        front = self.front(now)
+        f = self.frames.get(front["tradingsymbol"]) if front else None
+        return f is not None and len(f) > 0 and f["ts"].iloc[-1] >= pd.Timestamp(now).floor("min") - pd.Timedelta(minutes=1)
+
+    def fires(self, now: datetime) -> list[dict]:
+        """The members that signal on the minute that has just closed. A slow check says whether it was working
+        (cpu) or kept waiting for the machine."""
+        wall, cpu = time.monotonic(), time.thread_time()
+        out = self.check.fires(self.parts(), now.date(), now.replace(second=0, microsecond=0))
+        wall, cpu = time.monotonic() - wall, time.thread_time() - cpu
+        if wall >= SLOW_CHECK_S:
+            log.info("crude signal check took %.1fs (cpu %.1fs)", wall, cpu)
+        return out
 
     def bar_open(self, symbol: str, minute: datetime) -> float | None:
         f = self.frames.get(symbol)
@@ -314,8 +335,7 @@ class Runner:
         front = self.series.front(now)
         if front is None:
             return pos
-        frame = self.series.frame(now)
-        if not len(frame) or frame["ts"].iloc[-1] < pd.Timestamp(cutoff) - pd.Timedelta(minutes=1):
+        if not self.series.ready(now):
             if now.second >= CANDLE_WAIT_S:           # the candle never came: this minute is skipped
                 self.decided = cutoff
                 if self.warned != cutoff:
@@ -325,7 +345,7 @@ class Runner:
             return pos
         self.decided = cutoff
         self._backfill_bar_open(front["tradingsymbol"], conn)
-        fires = eng.pending_fires(frame, START, cutoff)
+        fires = self.series.fires(now)
         for k, fire in enumerate(fires):
             if pos is not None:
                 _record_decision(conn, fire["signal_ts"], fire["cid"], "position_held", f"held by {pos['cid']}", now)
