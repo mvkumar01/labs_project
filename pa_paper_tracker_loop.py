@@ -17,7 +17,11 @@ sys.path.insert(0, str(BASE_DIR))
 IST = timezone(timedelta(hours=5, minutes=30))
 OPEN = time(9, 15)
 CLOSE = time(15, 40)          # a few min past 15:30 close to capture the last bar
-DAY_COMPLETE = time(15, 31)   # the collector's last minute is stored
+# One more round after the close, for books a slow last round left unfinished. It waits for the 15:40 housekeeping
+# (eod_maintenance) to move the day's quotes from live to archive, which takes about half a minute, and for this machine
+# to see the move: on 14 Dec 2026 a round at 15:40:31 found the quotes in neither place.
+FINAL_ROUND, FINAL_ROUND_END = time(15, 42), time(18, 0)
+ALPHA_LAST = time(15, 44)     # the alpha books' run_live does nothing after 15:45
 POLL_MARKET = 60             # seconds between refreshes during the session
 POLL_IDLE = 300              # seconds between checks when closed
 REST_SHARE, REST_MAX = 0.5, 300   # rest half as long as the round took (at most 5 min): the live bots share this machine
@@ -31,13 +35,21 @@ def _in_session(now: datetime) -> bool:
     return now.weekday() < 5 and OPEN <= now.time() <= CLOSE
 
 
-def _round_due(now: datetime, last_round: datetime | None) -> bool:
-    """In the session, and once more after it when the day's last round began before the data was complete: rounds
-    take many minutes, so the first books of a round begun at 15:24 would otherwise never see the close."""
-    if _in_session(now):
-        return True
-    return (last_round is not None and last_round.date() == now.date() and now.time() > CLOSE
-            and last_round.time() < DAY_COMPLETE)
+def _final_due(now: datetime, finished: str | None) -> bool:
+    """The day's one round on the complete day; also when the loop was started after the close."""
+    return (now.weekday() < 5 and FINAL_ROUND <= now.time() <= FINAL_ROUND_END
+            and finished != now.date().isoformat())
+
+
+def _final_runner(name: str, runner, now: datetime, alpha_live: dict, tick_books):
+    """How a book runs in the final round. None: not at all. The tick books have their own post-close pass, and the
+    day's ticks may already be gone from here: a replay would then replace a tick result with a one-minute one."""
+    if name == "nna_twins" or name in tick_books:
+        return None
+    if name in alpha_live:
+        at = now.replace(hour=ALPHA_LAST.hour, minute=ALPHA_LAST.minute, second=0, microsecond=0)
+        return lambda _day: alpha_live[name](min(now, at))
+    return runner
 
 
 def _in_mcx_session(now: datetime) -> bool:
@@ -103,6 +115,10 @@ def main() -> None:
     from labs.engine.crypto_trend_tracker import run_live as run_crypto_trend_live
     from labs.services.paper_trade_alerts import emit_paper_trade_alerts
     from labs.engine import tick_replay
+    from labs.engine import bn_alpha_tracker, bn_selective_tracker, nna_tracker, oi_unwind_tracker, sx_alpha_tracker
+    alpha_live = {"bn_alpha": bn_alpha_tracker.run_live, "bn_selective": lambda at: bn_selective_tracker.run_day(now=at),
+                  "sx_alpha": sx_alpha_tracker.run_live, "nna_v1": nna_tracker.run_live,
+                  "oi_unwind": oi_unwind_tracker.run_live}
     print(f"[paper-loop] started {datetime.now(IST).isoformat()}", flush=True)
     last_log = {
         "nifty": None,
@@ -163,12 +179,15 @@ def main() -> None:
     }
     if hasattr(os, "nice"):
         os.nice(10)               # paper only: the live bots go first where they share a processor
-    last_round = None
+    finished = None               # the day whose final round has run
     while True:
         now = datetime.now(IST)
         round_wall, round_cpu = _time.monotonic(), _time.process_time()
-        if _round_due(now, last_round):
-            last_round = now
+        final = _final_due(now, finished)
+        if final:
+            finished = now.date().isoformat()
+            print(f"[paper-loop] final round of {finished}", flush=True)
+        if final or _in_session(now):
             for name, runner in (
                 ("nifty", run_nifty_day),
                 ("alpha_v211b", run_v211b_day),
@@ -218,6 +237,10 @@ def main() -> None:
                 ("infy_tcs_pair", run_infy_tcs_pair_day),
                 ("risk_core", run_risk_core_day),
             ):
+                if final:
+                    runner = _final_runner(name, runner, now, alpha_live, tick_replay.TICK_BOOKS)
+                    if runner is None:
+                        continue
                 try:
                     res = runner(now.date().isoformat())
                     alert_tracker = {"nifty": "v2.11", "alpha_v212": "v2.12"}.get(name)
