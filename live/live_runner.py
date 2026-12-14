@@ -61,6 +61,7 @@ EOD_EXIT_TIME = dtime(*[int(x) for x in EOD_CUTOFF.split(":")])  # 15:25 IST
 MARKET_OPEN_TIME = dtime(*[int(x) for x in MARKET_OPEN.split(":")])
 _OWNER_STALE_S = 30        # a runner_owner heartbeat older than this is stale
 _HEARTBEAT_INTERVAL_S = 5  # independent of slow per-user strategy evaluation
+_OWNER_REFRESH_S = 8       # our own heartbeat younger than this is not rewritten (each write locks live.db for all)
 PC400_TRAIL_ARM_PNL = 40.0
 PC400_TRAIL_DRAWDOWN = 20.0
 PC400_TRAIL_VIX_CUTOFF = 17.0
@@ -181,11 +182,14 @@ def claim_runner_owner(user_id: str, conn_id: str, task_id: str, conn=None) -> b
     owner = svc.get_config(user_id, conn_id, "runner_owner", conn) or ""
     if owner:
         prev_task, _, prev_hb = owner.partition("@")
-        if prev_task and prev_task != task_id:
+        if prev_task:
             try:
                 hb = datetime.fromisoformat(prev_hb)
                 age = (datetime.now(timezone.utc) - hb).total_seconds()
-                if age < _OWNER_STALE_S:
+                if prev_task == task_id:
+                    if 0 <= age < _OWNER_REFRESH_S:
+                        return True   # ours and fresh: nothing to write
+                elif age < _OWNER_STALE_S:
                     return False  # someone else owns it and is alive
             except Exception:
                 pass  # unparseable heartbeat -> treat as stale, reclaim
@@ -203,9 +207,9 @@ def publish_runner_heartbeat(user_id: str, conn_id: str, task_id: str,
         return False
     if not claim_runner_owner(user_id, conn_id, task_id, conn):
         return False
-    svc.set_config(user_id, conn_id, "runner_decision_abi",
-                   ex.expected_decision_abi(svc.get_config(user_id, conn_id, "strategy_version", conn)), conn)
-    svc.set_config(user_id, conn_id, "runner_decision_owner", task_id, conn)
+    svc.set_config_if_changed(user_id, conn_id, "runner_decision_abi",
+                              ex.expected_decision_abi(svc.get_config(user_id, conn_id, "strategy_version", conn)), conn)
+    svc.set_config_if_changed(user_id, conn_id, "runner_decision_owner", task_id, conn)
     return True
 
 

@@ -298,6 +298,16 @@ def set_config(user_id: str, conn_id: str, key: str, value,
             conn.close()
 
 
+def set_config_if_changed(user_id: str, conn_id: str, key: str, value,
+                          conn: sqlite3.Connection = None) -> bool:
+    """set_config without the write when the stored value is already this one: every write locks live.db for
+    every other process."""
+    if get_config(user_id, conn_id, key, conn) == str(value):
+        return False
+    set_config(user_id, conn_id, key, value, conn)
+    return True
+
+
 def get_config_int(user_id: str, conn_id: str, key: str,
                    conn: sqlite3.Connection = None) -> int:
     try:

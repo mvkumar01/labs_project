@@ -92,6 +92,12 @@ SLOW_CYCLE_S = 5.0             # a cycle this long is logged with the time each 
 # Both print first once seven completed 1-min bars exist (09:22); each clock's prints have their own table.
 PRINT_CLOCK_5MIN, PRINT_CLOCK_3MIN = "5min", "3min"
 PRINT_GAP_S = {PRINT_CLOCK_5MIN: PRINT_EVERY_MIN * 60.0, PRINT_CLOCK_3MIN: 180.0}
+# The 3-minute clock prints on fixed slots, 09:22:25 and every three minutes after, as the paper books do
+# (proposer_px_tracker.PRINT_LAG_S). Timed from the previous print instead, every slow cycle pushed all later prints
+# back: 14 Dec 2026 printed at 10:07:53, 28 s after paper, and bought after paper had already sold at its target.
+PRINT_SLOT_FIRST = {PRINT_CLOCK_3MIN: dtime(9, 22, 25)}
+SLOT_BAR_WAIT_S = 15.0         # a slot waits this long for the collector to write the minute before it
+SLOT_RESTART_LATE_S = 60.0     # a restart still takes the slot it landed in when it is no later than this
 PRINTS_TABLE = {PRINT_CLOCK_5MIN: "live_proposer_prints", PRINT_CLOCK_3MIN: "live_proposer_prints_3min"}
 PRINT_CLOCK_BY_VERSION = {pe.STRATEGY_VERSION_NIFTY_SCALPER_V3: PRINT_CLOCK_3MIN,
                           pe.STRATEGY_VERSION_NIFTY_SCALPER_V3_REVERSE: PRINT_CLOCK_3MIN,
@@ -643,7 +649,7 @@ class LlmRegimeJob:
 
 class PredictorFeed:
     """Publishes Proposer prints on one print clock (PRINT_GAP_S): the first once 7 completed bars of
-    today exist, then one every gap."""
+    today exist, then one every gap - counted from the previous print, or on fixed slots (PRINT_SLOT_FIRST)."""
 
     def __init__(self, bars_fn=spot_bars, chain_fn=option_chain, store=None,
                  store_regime=save_regime, lookup_regime=get_regime, open_fn=broker_open_candle,
@@ -680,16 +686,37 @@ class PredictorFeed:
             self.latest = {"regime": row["regime"], "x5": row["x5"], "x5_conf": row["x5_conf"],
                            "x5_asof": row["asof"], "drift_state": row["drift_state"]}
 
+    def _slot(self, now: datetime) -> datetime:
+        """The fixed clock's latest slot at or before `now` (its first slot, before that)."""
+        first = datetime.combine(now.date(), PRINT_SLOT_FIRST[self.clock])
+        gap = PRINT_GAP_S[self.clock]
+        return first + timedelta(seconds=max(0, (now - first).total_seconds() // gap) * gap)
+
+    def _first_due(self, now: datetime) -> datetime:
+        """The slot to print next when the day starts here or the runner was restarted."""
+        slot = self._slot(now)
+        printed = self.latest.get("x5_asof")
+        if ((printed and datetime.fromisoformat(printed) >= slot)
+                or (now - slot).total_seconds() > SLOT_RESTART_LATE_S):
+            slot += timedelta(seconds=PRINT_GAP_S[self.clock])
+        return slot
+
     def snapshot(self) -> dict:
         return dict(self.latest)
 
     def step(self, now: datetime) -> dict | None:
         """Publish a print when due. Returns the new print, else None."""
+        slotted = self.clock in PRINT_SLOT_FIRST
         if self.day != now.date():
             self._new_day(now.date())
-        if self.next_due is not None and now < self.next_due:
+            if slotted:
+                self.next_due = self._first_due(now)
+        waiting = self.next_due is not None and now < self.next_due
+        # the fixed clock still settles the day's regime before its first slot
+        if waiting and not (slotted and self.regime is None):
             return None
-        today = [b for b in self.bars_fn(now.date()) if b[0] < now.replace(second=0, microsecond=0)]
+        minute = now.replace(second=0, microsecond=0)
+        today = [b for b in self.bars_fn(now.date()) if b[0] < minute]
         if not today:
             return None
         if self.regime is None:
@@ -707,6 +734,11 @@ class PredictorFeed:
                     log.warning("PROPOSER_REGIME_SOURCE=deepseek but no DeepSeek regime today - using the gap rule")
             log.info("regime %s (conf %.2f, source %s); gap rule says %s",
                      self.regime.label, self.regime.confidence, self.regime.source, gap.label)
+        if waiting:
+            return None
+        if (slotted and today[-1][0] < minute - timedelta(minutes=1)
+                and (now - self.next_due).total_seconds() < SLOT_BAR_WAIT_S):
+            return None                         # paper's print has that bar too: give the collector a moment
         chain_rows = self.chain_fn(now.date())
         chain = None
         if not chain_rows.empty:
@@ -726,7 +758,7 @@ class PredictorFeed:
              "drift_slope": x["micro"].get("slope_pct")}
         self.store(p)
         self.latest = {k: p[k] for k in ("regime", "x5", "x5_conf", "x5_asof", "drift_state")}
-        self.next_due = asof + timedelta(seconds=PRINT_GAP_S[self.clock])
+        self.next_due = (self._slot(now) if slotted else asof) + timedelta(seconds=PRINT_GAP_S[self.clock])
         log.info("print%s %s regime=%s x5=%s conf=%.2f drift=%s",
                  "" if self.clock == PRINT_CLOCK_5MIN else f" [{self.clock}]",
                  asof.time(), p["regime"], p["x5"], p["x5_conf"], p["drift_state"])
@@ -846,8 +878,8 @@ def publish_heartbeat(user_id: str, conn_id: str, task_id: str) -> bool:
         return False
     if not lr.claim_runner_owner(user_id, conn_id, task_id):
         return False
-    svc.set_config(user_id, conn_id, "runner_decision_abi", ex.PROPOSER_DECISION_ABI)
-    svc.set_config(user_id, conn_id, "runner_decision_owner", task_id)
+    svc.set_config_if_changed(user_id, conn_id, "runner_decision_abi", ex.PROPOSER_DECISION_ABI)
+    svc.set_config_if_changed(user_id, conn_id, "runner_decision_owner", task_id)
     return True
 
 

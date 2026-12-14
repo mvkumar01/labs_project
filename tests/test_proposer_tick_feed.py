@@ -102,6 +102,49 @@ def test_new_daily_token_reopens_the_socket():
     assert made[0].closed and made[1].session == ("k", "t2")
 
 
+def test_a_replaced_sockets_late_callbacks_are_ignored():
+    feed, made, _, box = _feed()
+    feed.watch(265, always=True)
+    feed._on_connect(made[0], None)
+    box["creds"] = ("k", "t2")
+    feed.watch(265, always=True)
+    feed._on_connect(made[1], None)
+    feed._on_close(made[0], 1000, None)            # yesterday's socket finishes closing after today's connected
+    feed._on_error(made[0], 1006, "403 Forbidden")
+    assert feed.live() and not made[1].closed
+
+
+def test_a_socket_that_never_connects_is_replaced():
+    feed, made, clock, _ = _feed()
+    feed.watch(265, always=True)
+    clock.t += tf.RECONNECT_AFTER_S - 1
+    feed.watch(265, always=True)
+    assert len(made) == 1
+    clock.t += 2
+    feed.watch(265, always=True)
+    assert len(made) == 2 and made[0].closed and not feed.live()
+    feed._on_connect(made[1], None)
+    clock.t += 10 * tf.RECONNECT_AFTER_S
+    feed.watch(265, always=True)
+    assert len(made) == 2 and feed.live()          # a connected socket is left alone
+
+
+def test_later_sockets_are_opened_on_the_reactor_thread(monkeypatch):
+    """A connect from another thread never wakes an idle reactor, so the second day's socket never opened."""
+    from twisted.internet import reactor
+    queued = []
+    feed, made, _, box = _feed()
+    feed.watch(265, always=True)
+    monkeypatch.setattr(reactor, "running", True, raising=False)
+    monkeypatch.setattr(reactor, "callFromThread", lambda fn, *a: queued.append((fn, a)), raising=False)
+    box["creds"] = ("k", "t2")
+    feed.watch(265, always=True)
+    assert len(made) == 2 and not made[1].connected and not made[0].closed
+    for fn, a in queued:
+        fn(*a)
+    assert made[0].closed and made[1].connected
+
+
 class FakeKite:
     api_key, access_token = "k", "t1"
 

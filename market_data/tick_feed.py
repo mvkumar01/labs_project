@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 STALE_S = 2.5                 # an older tick is not trusted: the REST read is used instead
 IDLE_S = 600.0                # an option nobody asked about for this long is unsubscribed
 FORBIDDEN_BACKOFF_S = 300.0   # a rejected session is not retried until then (or a new token)
+RECONNECT_AFTER_S = 120.0     # a socket down this long is replaced, whatever its own retries are doing
 
 
 def _best(levels, pick):
@@ -39,6 +40,13 @@ def _in_loop(fn, *args) -> None:
     fn(*args)
 
 
+def _open(ticker) -> None:
+    try:
+        ticker.connect(threaded=True)
+    except Exception as e:                # on the reactor thread: the caller cannot see it, the reconnect check retries
+        log.warning("tick feed connect failed: %s", type(e).__name__)
+
+
 class TickFeed:
     def __init__(self, credentials, ticker_factory=None, clock=time.monotonic):
         self._credentials = credentials          # () -> (api_key, access_token)
@@ -50,6 +58,7 @@ class TickFeed:
         self._ticker = None
         self._session = None
         self._connected = False
+        self._down_since = 0.0
         self._retry_at = 0.0
         self.ticked = threading.Event()
 
@@ -111,8 +120,14 @@ class TickFeed:
         except Exception as e:
             log.warning("tick feed has no Kite session: %s", type(e).__name__)
             return
-        if key == self._session and (self._ticker is not None or self._clock() < self._retry_at):
-            return
+        if key == self._session:
+            if self._ticker is None:
+                if self._clock() < self._retry_at:
+                    return
+            elif self._connected or self._clock() - self._down_since < RECONNECT_AFTER_S:
+                return
+            else:
+                log.warning("tick feed not connected for %.0f s; opening a new socket", RECONNECT_AFTER_S)
         self.close()
         self._session = key
         try:
@@ -122,8 +137,10 @@ class TickFeed:
             t.on_error = self._on_error
             t.on_close = self._on_close
             t.on_noreconnect = self._on_noreconnect
-            self._ticker = t
-            t.connect(threaded=True)
+            self._ticker, self._down_since = t, self._clock()
+            # The second socket of a process must be opened on the reactor's own thread: from any other thread an
+            # idle reactor is never woken and the connect waits forever (every day's new token, 5 Nov - 14 Dec 2026).
+            _in_loop(_open, t)
             log.info("tick feed connecting (%d tokens)", len(self._wanted))
         except Exception as e:
             log.warning("tick feed connect failed: %s", type(e).__name__)
@@ -133,11 +150,17 @@ class TickFeed:
         t, self._ticker, self._connected = self._ticker, None, False
         if t is not None:
             try:
-                t.close()
+                _in_loop(t.close)
             except Exception:
                 pass
 
+    def _stale(self, ws) -> bool:
+        """A late callback from a socket that has been replaced."""
+        return ws is not self._ticker
+
     def _on_connect(self, ws, response) -> None:
+        if self._stale(ws):
+            return
         self._connected = True
         with self._lock:
             tokens = list(self._wanted)
@@ -159,6 +182,8 @@ class TickFeed:
         self.ticked.set()
 
     def _on_error(self, ws, code, reason) -> None:
+        if self._stale(ws):
+            return
         log.warning("tick feed error code=%s reason=%s", code, reason)
         if "403" in str(reason) and not self._connected:
             # a rejected token never recovers by retrying; wait for a new one or the backoff
@@ -166,9 +191,15 @@ class TickFeed:
             self.close()
 
     def _on_close(self, ws, code, reason) -> None:
+        if self._stale(ws):
+            return
+        if self._connected:
+            self._down_since = self._clock()
         self._connected = False
 
     def _on_noreconnect(self, ws) -> None:
+        if self._stale(ws):
+            return
         log.error("tick feed gave up reconnecting; REST reads only until the next session")
         self._ticker, self._connected = None, False
         self._retry_at = self._clock() + FORBIDDEN_BACKOFF_S
