@@ -37,7 +37,7 @@ def test_version_sets_runner_clock_and_preset():
     assert live_routes.STRATEGY_PRESETS["nifty_scalper_v5_guard"] == ("proposer", G)
     assert "nifty_scalper_v5_guard" in live_routes.ACTIVE_PRESETS
     assert "nifty_scalper_v5_guard" not in live_routes.NIFTY_SCALPER_PRESETS
-    assert ex.expected_decision_abi(G) == "proposer-dt25-live-v21"
+    assert ex.expected_decision_abi(G) == "proposer-dt25-live-v22"
 
 
 def _print(asof, x5="strong_bull", regime="neutral"):

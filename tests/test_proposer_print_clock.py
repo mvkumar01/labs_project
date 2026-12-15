@@ -98,6 +98,50 @@ def test_a_slot_waits_briefly_for_the_collectors_last_bar(db):
     assert bars.step(at(40))                                              # not for ever
 
 
+def test_a_slot_prints_on_time_from_the_brokers_candle(db):
+    """The collector writes SENSEX 30-40 s into the minute; the print takes the broker's finished candle (the
+    collector's own source) at its slot and predicts exactly what it would with the collector's bar."""
+    at = lambda s: DAY.replace(hour=9, minute=25, second=s)  # noqa: E731
+    asked = []
+    full = _feed(pr.PRINT_CLOCK_3MIN, n_today=10)                          # the 09:24 bar is in the file
+    early = _feed(pr.PRINT_CLOCK_3MIN, n_today=9)                          # ... not yet
+    close_0924 = 74000.0 + 3 * 9
+    early.candle_fn = lambda m: asked.append(m) or (1.0, 2.0, 0.5, close_0924)
+    full.store = lambda x: None                                           # one print table: keep it for `early`
+    q, p = full.step(at(25)), early.step(at(25))
+    assert p and q and p["x5_asof"] == "2026-10-05T09:25:25"              # on the slot, not 15 s later
+    assert asked == [DAY.replace(hour=9, minute=24)]
+    assert (p["x5"], p["x5_conf"], p["probs5"]) == (q["x5"], q["x5_conf"], q["probs5"])
+
+
+def test_no_broker_candle_keeps_the_wait_and_retries_once_a_second(db):
+    at = lambda s: DAY.replace(hour=9, minute=25, second=s)  # noqa: E731
+    asked = []
+    feed = _feed(pr.PRINT_CLOCK_3MIN, n_today=9)
+    feed.candle_fn = lambda m: asked.append(m) and None
+    assert feed.step(at(25)) is None and feed.step(DAY.replace(hour=9, minute=25, second=25, microsecond=500000)) is None
+    assert len(asked) == 1                                                 # not every cycle
+    assert feed.step(at(26)) is None and len(asked) == 2
+    assert feed.step(at(40))                                               # the collector's wait still ends it
+
+
+def test_the_slot_chain_is_the_last_complete_snapshot_before_its_minute(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "SHARED_LIVE_DIR", tmp_path)
+    d = tmp_path / "2026-10-05"
+    d.mkdir()
+    rows = []
+    for ts, oi in (("2026-10-05 09:24:00", 100), ("2026-10-05 09:25:00", 999)):    # 09:25 is being written
+        for k in (74000, 74100):
+            for typ in ("CE", "PE"):
+                rows.append(dict(timestamp=ts, tradingsymbol=f"SENSEX26O08{k}{typ}", strike=k, option_type=typ,
+                                 expiry="26O08", ltp=10.0, oi=oi, spot=74050.0))
+    pd.DataFrame(rows).to_csv(d / "SENSEX_options_1min.csv", index=False)
+    monkeypatch.setattr(pr, "select_expiry_code", lambda codes, day, rule: "26O08")
+    assert set(pr.option_chain(DAY.date())["oi"]) == {999}
+    got = pr.option_chain(DAY.date(), before=DAY.replace(hour=9, minute=25))
+    assert set(got["oi"]) == {100} and set(got["timestamp"]) == {"2026-10-05 09:24:00"}
+
+
 def test_paper_books_v3_every_3_min_and_pramanaa_timing():
     base = DAY.replace(hour=9, minute=15)
     today = [(base + timedelta(minutes=i), 74000.0 + 3 * i) for i in range(60)]

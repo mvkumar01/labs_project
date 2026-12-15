@@ -96,7 +96,8 @@ PRINT_GAP_S = {PRINT_CLOCK_5MIN: PRINT_EVERY_MIN * 60.0, PRINT_CLOCK_3MIN: 180.0
 # (proposer_px_tracker.PRINT_LAG_S). Timed from the previous print instead, every slow cycle pushed all later prints
 # back: 14 Dec 2026 printed at 10:07:53, 28 s after paper, and bought after paper had already sold at its target.
 PRINT_SLOT_FIRST = {PRINT_CLOCK_3MIN: dtime(9, 22, 25)}
-SLOT_BAR_WAIT_S = 15.0         # a slot waits this long for the collector to write the minute before it
+SLOT_BAR_WAIT_S = 15.0         # a slot waits this long for the minute before it (broker candle, else collector)
+CANDLE_RETRY_S = 1.0           # the broker's candle for that minute is asked for at most this often
 SLOT_RESTART_LATE_S = 60.0     # a restart still takes the slot it landed in when it is no later than this
 PRINTS_TABLE = {PRINT_CLOCK_5MIN: "live_proposer_prints", PRINT_CLOCK_3MIN: "live_proposer_prints_3min"}
 PRINT_CLOCK_BY_VERSION = {pe.STRATEGY_VERSION_NIFTY_SCALPER_V3: PRINT_CLOCK_3MIN,
@@ -556,14 +557,18 @@ def guard_block(user_id: str, conn_id: str, trade_date: str, dry_run: bool, now:
     return vg.block_reason([], vix), vix
 
 
-def option_chain(day: date, profile: Instrument = SENSEX_I, next_expiry: bool = False) -> pd.DataFrame:
+def option_chain(day: date, profile: Instrument = SENSEX_I, next_expiry: bool = False,
+                 before: datetime | None = None) -> pd.DataFrame:
     """Latest minute of today's collector SENSEX option chain (nearest expiry rows only).
-    `next_expiry` takes the nearest one strictly after today, on every index."""
+    `next_expiry` takes the nearest one strictly after today, on every index. `before`: the latest
+    snapshot stamped before that minute (a complete one; the collector may be writing the next)."""
     path = SHARED_LIVE_DIR / day.isoformat() / f"{profile.underlying}_options_1min.csv"
     if not path.is_file():
         return pd.DataFrame()
     f = pd.read_csv(path, usecols=["timestamp", "tradingsymbol", "strike", "option_type",
                                    "expiry", "ltp", "oi", "spot"])
+    if before is not None:
+        f = f[f["timestamp"].astype(str).str.slice(0, 19) < before.strftime("%Y-%m-%d %H:%M:%S")]
     if f.empty:
         return f
     f = f[f["timestamp"] == f["timestamp"].max()].copy()
@@ -696,8 +701,13 @@ class PredictorFeed:
 
     def __init__(self, bars_fn=spot_bars, chain_fn=option_chain, store=None,
                  store_regime=save_regime, lookup_regime=get_regime, open_fn=broker_open_candle,
-                 clock: str = PRINT_CLOCK_5MIN, close_fn=None):
+                 clock: str = PRINT_CLOCK_5MIN, close_fn=None, candle_fn=None):
         self.clock = clock
+        # the slotted clock prints on time: the minute before its slot comes from the broker's finished candle
+        # (the collector's own source) when the collector has not written it yet
+        self.candle_fn = candle_fn if candle_fn is not None else (
+            (lambda m: broker_candle(m, SENSEX_KITE_TOKEN)) if bars_fn is spot_bars else None)
+        self._candle_try: dict = {}
         # the previous session's last close is the broker's 15:29 candle (official_close) when the bars are the
         # collector's own files; injected bars (tests) are taken as they are unless close_fn is given
         self.close_fn = close_fn if close_fn is not None else (
@@ -779,17 +789,37 @@ class PredictorFeed:
                      self.regime.label, self.regime.confidence, self.regime.source, gap.label)
         if waiting:
             return None
-        if (slotted and today[-1][0] < minute - timedelta(minutes=1)
+        before = minute - timedelta(minutes=1)
+        if slotted and today[-1][0] == before - timedelta(minutes=1) and self.candle_fn is not None:
+            last_try = self._candle_try.get(before)
+            if last_try is None or (now - last_try).total_seconds() >= CANDLE_RETRY_S:
+                self._candle_try = {before: now}
+                c = self.candle_fn(before)
+                if c:
+                    today = today + [(before, float(c[3]))]
+                    log.info("print slot %s: %s bar from the broker's candle (collector not written yet)",
+                             minute.time(), before.time())
+        if (slotted and today[-1][0] < before
                 and (now - self.next_due).total_seconds() < SLOT_BAR_WAIT_S):
             return None                         # paper's print has that bar too: give the collector a moment
-        chain_rows = self.chain_fn(now.date())
+        if slotted:
+            # the chain the print can see on time: the last complete snapshot before its minute, ATM+-3 strikes
+            # around the last bar's close, quoted strikes only (as the paper print reads it)
+            chain_rows = (self.chain_fn(now.date(), before=minute) if self.chain_fn is option_chain
+                          else self.chain_fn(now.date()))
+            if not chain_rows.empty and "ltp" in chain_rows:
+                chain_rows = chain_rows[chain_rows["ltp"] > 0]
+            under = today[-1][1]
+        else:
+            chain_rows = self.chain_fn(now.date())
+            under = float(chain_rows["spot"].iloc[-1]) if not chain_rows.empty else None
         chain = None
         if not chain_rows.empty:
             piv = chain_rows.pivot_table(index="strike", columns="option_type", values="oi",
                                          aggfunc="last").fillna(0)
             chain = pp.chain_features(
                 [{"strike": float(k), "ce_oi": float(v.get("CE", 0)), "pe_oi": float(v.get("PE", 0))}
-                 for k, v in piv.iterrows()], float(chain_rows["spot"].iloc[-1]))
+                 for k, v in piv.iterrows()], under)
         x = pp.predict_x5(self.prior, today, chain, self.regime)
         if not x:
             return None
