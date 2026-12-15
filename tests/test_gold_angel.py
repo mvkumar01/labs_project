@@ -71,7 +71,7 @@ def test_angel_positions_use_exact_mcx_product_and_token_after_restart(broker):
         a.get_position()
 
 
-def test_angel_sell_entry_buy_exit_ioc_static_transport(broker, monkeypatch):
+def test_angel_sell_entry_buy_exit_day_limits_and_cancel(broker, monkeypatch):
     a, _, _ = broker
     monkeypatch.setattr(mod.angel, "_live_orders_enabled", lambda: True)
     sent = []
@@ -82,11 +82,13 @@ def test_angel_sell_entry_buy_exit_ioc_static_transport(broker, monkeypatch):
     params = sent[0][2]
     assert params["transactiontype"] == "SELL" and params["quantity"] == 2
     assert params["tradingsymbol"] == SYMBOL and params["symboltoken"] == TOKEN
-    assert params["exchange"] == "MCX" and params["producttype"] == "CARRYFORWARD" and params["duration"] == "IOC"
+    assert params["exchange"] == "MCX" and params["producttype"] == "CARRYFORWARD" and params["duration"] == "DAY"
     a._smart.position = lambda: dict(status=True, data=[dict(exchange="MCX", producttype="CARRYFORWARD",
         tradingsymbol=SYMBOL, symboltoken=TOKEN, netqty="-2")])
     a.exit_all(symbol=CANONICAL, qty=2, reason="stop", price=140350, idempotency_key="exit")
-    assert sent[-1][2]["transactiontype"] == "BUY"
+    assert sent[-1][2]["transactiontype"] == "BUY" and sent[-1][2]["duration"] == "DAY"
+    a.cancel_order("oid", "exit|cancel1")
+    assert sent[-1][1] == "cancel" and sent[-1][2] == dict(variety="NORMAL", orderid="oid")
     before = len(sent)
     result = a.exit_all(symbol=CANONICAL, qty=3, reason="stop", price=140350, idempotency_key="over")
     assert result.status == "NO_SHORT_POSITION" and len(sent) == before

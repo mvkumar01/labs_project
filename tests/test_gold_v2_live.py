@@ -277,3 +277,85 @@ def test_configure_selects_gold_without_arming_and_supports_angel(tmp_path, monk
     response = client.post("/live/configure", data=dict(csrf_token="test", strategy=gc.VERSION, lots="3"))
     assert response.status_code == 302 and svc.get_lots(USER, CID) == 3
     assert svc.get_mode(USER, CID) == "DISARMED"
+
+
+class WorkingBroker:
+    """A broker whose DAY limit rests until cancelled; `partial` contracts fill before the cancel."""
+    def __init__(self, partial=0, avg=140001):
+        self.cancels, self.partial, self.avg, self.dead = [], partial, avg, False
+
+    def get_order_status(self, oid):
+        if self.dead:
+            return dict(status="CANCELLED", filled_quantity=self.partial, average_price=self.avg if self.partial else 0)
+        return dict(status="OPEN", filled_quantity=self.partial, average_price=self.avg if self.partial else 0)
+
+    def cancel_order(self, oid, key):
+        self.cancels.append((oid, key))
+
+
+def placed(c, s, action, qty, now=NOW, reason=""):
+    g.queue(c, USER, CID, s, action=action, symbol=SYMBOL, qty=qty, price=140000, dry=False, now=now,
+            margin=300000 * qty, reason=reason)
+    key = s["pending"]["key"]
+    svc.insert_order_ledger(key, user_id=USER, conn_id=CID, trade_date="2026-10-29", strategy_version=gc.VERSION,
+        bar_timestamp="10:15", action=action, side="SHORT", entry_rule=gc.VERSION, intent_seq=1, symbol=SYMBOL,
+        qty=qty, order_type="LIMIT", limit_price=140000, dry_run=0, conn=c)
+    svc.update_order_ledger(key, status="PLACED", broker_order_id="oid", conn=c)
+    return key
+
+
+def test_working_day_entry_is_cancelled_after_the_wait_and_retried(conn, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(g, "notify_telegram", alerts.append)
+    s = g.load(conn, USER, CID)
+    key = placed(conn, s, "ENTER", 1)
+    b = WorkingBroker()
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=9))
+    assert b.cancels == [] and s["pending"]
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=10))
+    assert b.cancels == [("oid", key + "|cancel1")]
+    assert g.load(conn, USER, CID)["pending"]["cancel_tries"] == 1          # saved: a restart does not re-cancel at once
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=12))
+    assert len(b.cancels) == 1
+    for sec in (15, 20):
+        g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=sec))
+    assert [k for _, k in b.cancels] == [key + "|cancel1", key + "|cancel2", key + "|cancel3"]
+    assert len(alerts) == 1 and "still working after 3 cancels" in alerts[0]
+    b.dead = True
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=21))
+    assert s["pending"] is None and s["position"] is None
+
+
+def test_partly_filled_entry_keeps_what_filled(conn, monkeypatch):
+    monkeypatch.setattr(g, "notify_telegram", lambda t: None)
+    s = g.load(conn, USER, CID)
+    placed(conn, s, "ENTER", 3)
+    b = WorkingBroker(partial=2)
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=10))
+    assert len(b.cancels) == 1 and s["pending"]
+    b.dead = True
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=11))
+    assert s["position"]["qty"] == 2 and s["position"]["entry"] == 140001
+    assert s["days"][g.day_key(NOW, False)]["capital"] == 600000
+
+
+def test_working_exit_is_cancelled_and_the_rest_goes_again(conn, monkeypatch):
+    monkeypatch.setattr(g, "notify_telegram", lambda t: None)
+    s = enter(conn, qty=2, dry=False)
+    s["position"]["exit_reason"] = "stop"
+    placed(conn, s, "EXIT", 2, reason="stop")
+    b = WorkingBroker(partial=1, avg=140350)
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=10))
+    assert len(b.cancels) == 1
+    b.dead = True
+    g.settle(conn, USER, CID, s, b, NOW + timedelta(seconds=11))
+    assert s["pending"] is None and s["position"]["qty"] == 1 and s["position"]["exit_reason"] == "stop"
+    assert conn.execute("SELECT qty FROM live_trades").fetchone()[0] == 100
+
+
+def test_zerodha_ioc_adapter_is_never_cancelled(conn):
+    s = g.load(conn, USER, CID)
+    placed(conn, s, "ENTER", 1)
+    a = SimpleNamespace(get_order_status=lambda oid: dict(status="OPEN", filled_quantity=0))
+    g.settle(conn, USER, CID, s, a, NOW + timedelta(seconds=60))
+    assert s["pending"] and "cancel_tries" not in s["pending"]

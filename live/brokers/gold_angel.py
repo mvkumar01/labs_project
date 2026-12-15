@@ -117,7 +117,7 @@ class GoldAngelAdapter(angel.AngelAdapter):
         meta = self._resolve_symbol_meta(symbol)
         result = send_order(self, operation, dict(variety="NORMAL", tradingsymbol=meta["symbol"],
             symboltoken=meta["token"], transactiontype="BUY" if operation == "exit" else "SELL",
-            exchange="MCX", ordertype="LIMIT", producttype="CARRYFORWARD", duration="IOC",
+            exchange="MCX", ordertype="LIMIT", producttype="CARRYFORWARD", duration="DAY",
             price=price, quantity=int(qty), squareoff="0", stoploss="0",
             ordertag=angel._angel_order_tag(key)), key)
         self._invalidate_reads()
@@ -125,6 +125,11 @@ class GoldAngelAdapter(angel.AngelAdapter):
         if not oid:
             raise RuntimeError("Angel GOLD acknowledgement needs reconciliation")
         return OrderResult(str(oid), "PLACED", None, {"broker_symbol": meta["symbol"]})
+
+    def cancel_order(self, order_id, key):
+        """Cancel a working DAY limit (Angel rejects IOC on MCX, AB1007; the runner cancels after a few seconds)."""
+        send_order(self, "cancel", dict(variety="NORMAL", orderid=str(order_id)), key)
+        self._invalidate_reads()
 
     def place_order(self, *, side, symbol, qty, price, idempotency_key):
         if side != "SHORT" or self.get_position().qty:

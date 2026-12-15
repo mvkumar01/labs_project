@@ -1,6 +1,8 @@
 """Per-connection GOLD CCI V2 execution through the common gated order ledger.
 
-Uses GOLD (1 kg), NRML, fixed lots and IOC orders. The 3% daily goal is frozen
+Uses GOLD (1 kg), NRML, fixed lots and limit orders two ticks through the touch: IOC on Zerodha, DAY on Angel
+(Angel rejects IOC on MCX, AB1007), where one still working ORDER_WAIT_S after it was sent is cancelled and only
+what filled is booked; an exit then goes again. The 3% daily goal is frozen
 from a fresh broker margin quote at the first fill; actual fill prices determine
 net P&L. Pending intents and processed fills survive a process restart.
 """
@@ -22,6 +24,7 @@ from live import live_executor as ex
 from live.engine import gold_cci_v2_engine as engine
 from live.brokers.gold_zerodha import GoldZerodhaAdapter
 from live.brokers.gold_angel import GoldAngelAdapter
+from live.notify import notify_telegram
 from labs.engine.charges import mcx_futures_round_trip_charges
 from storage.live_db import get_live_conn
 
@@ -29,6 +32,9 @@ log = logging.getLogger(__name__)
 _runtime = {}
 FINAL = {"COMPLETE", "COMPLETED", "FILLED", "EXECUTED", "CANCELLED", "CANCELED", "REJECTED"}
 IST = timezone(timedelta(hours=5, minutes=30))
+ORDER_WAIT_S = 10       # a DAY limit still working this long after it was sent is cancelled
+CANCEL_RETRY_S = 5
+CANCEL_ALERT_TRIES = 3
 
 
 def stamp(now):
@@ -179,6 +185,34 @@ def apply_fill(conn, user, cid, s, intent, filled, avg, now):
     conn.commit()
 
 
+def cancel_working(cid, intent, order_id, adapter, now):
+    """Cancel an entry or exit limit still working ORDER_WAIT_S after it was sent, retrying every CANCEL_RETRY_S
+    until the broker shows it filled or dead. True when a cancel was asked for (the intent changed)."""
+    if not hasattr(adapter, "cancel_order"):
+        return False
+    clock = lambda raw: pd.Timestamp(raw).tz_localize(None)
+    now = pd.Timestamp(now).tz_localize(None)
+    if (now - clock(intent["created"])).total_seconds() < ORDER_WAIT_S:
+        return False
+    last = intent.get("cancelled_at")
+    if last and (now - clock(last)).total_seconds() < CANCEL_RETRY_S:
+        return False
+    intent["cancel_tries"] = int(intent.get("cancel_tries") or 0) + 1
+    intent["cancelled_at"] = stamp(now.to_pydatetime())
+    if intent["cancel_tries"] == CANCEL_ALERT_TRIES:
+        text = (f"{intent['action']} order {order_id} on {intent['symbol']} still working after "
+                f"{CANCEL_ALERT_TRIES} cancels; check the broker's order book")
+        log.warning("%s", text)
+        notify_telegram(f"[GOLD] {text}")
+    log.warning("%s order %s still working after %ds; cancelling (try %d) | conn=%s", intent["action"], order_id,
+                ORDER_WAIT_S, intent["cancel_tries"], cid)
+    try:
+        adapter.cancel_order(order_id, f"{intent['key']}|cancel{intent['cancel_tries']}")
+    except Exception as e:                 # usually it has just filled; the next read shows it
+        log.warning("order cancel failed: %s %s | conn=%s", type(e).__name__, str(e)[:160], cid)
+    return True
+
+
 def settle(conn, user, cid, s, adapter, now):
     """Never resend a pending intent with another key or assume ACK means filled."""
     intent = s["pending"]
@@ -204,6 +238,9 @@ def settle(conn, user, cid, s, adapter, now):
         snap = adapter.get_order_status(row["broker_order_id"])
         status, filled, avg = ex._order_fields(snap)
         if status not in FINAL:
+            if cancel_working(cid, intent, row["broker_order_id"], adapter, now):
+                save(conn, user, cid, s)
+                conn.commit()
             return
         if status in ex._FILLED_STATUSES and filled != intent["qty"]:
             raise RuntimeError("Complete GOLD order has inconsistent filled quantity")
