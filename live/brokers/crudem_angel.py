@@ -82,7 +82,8 @@ class CrudemAngelAdapter(angel.AngelAdapter):
         levels = (self._kite.quote([key])[key].get("depth") or {}).get("sell" if buy else "buy") or []
         if not levels or float(levels[0].get("price") or 0) <= 0:
             raise RuntimeError("No actionable CRUDEOILM order-book quote")
-        # Cross the touch by two ticks; IOC prevents a stale resting order.
+        # Cross the touch by two ticks. The order is DAY (Angel refuses IOC algo orders on MCX, AB1007); the runner
+        # cancels one still working ORDER_WAIT_S after it was sent (live/crudem_live_runner.py).
         px = float(levels[0]["price"])
         return math.ceil(px + 2 * TICK) if buy else math.floor(px - 2 * TICK)
 
@@ -161,7 +162,7 @@ class CrudemAngelAdapter(angel.AngelAdapter):
         if side not in ("LONG", "SHORT") or self.get_position().qty:
             raise RuntimeError("Angel CRUDEOILM entry requires a flat account position")
         return self._send("entry", self._resolve_symbol_meta(symbol), qty, side == "LONG", idempotency_key,
-                          variety="NORMAL", ordertype="LIMIT", duration="IOC", price=self._checked_price(price))
+                          variety="NORMAL", ordertype="LIMIT", duration="DAY", price=self._checked_price(price))
 
     def exit_all(self, *, symbol, qty, reason, idempotency_key, price=None):
         """Closes the side the account actually holds, and never more than it holds."""
@@ -170,7 +171,7 @@ class CrudemAngelAdapter(angel.AngelAdapter):
             return OrderResult(None, "NO_POSITION", None, {})
         buy = pos.qty < 0
         return self._send("exit", self._resolve_symbol_meta(symbol), qty, buy, idempotency_key,
-                          variety="NORMAL", ordertype="LIMIT", duration="IOC",
+                          variety="NORMAL", ordertype="LIMIT", duration="DAY",
                           price=self._checked_price(price or self.limit(symbol, buy=buy)))
 
     def place_stop(self, *, side, symbol, qty, trigger, idempotency_key):
@@ -185,4 +186,9 @@ class CrudemAngelAdapter(angel.AngelAdapter):
 
     def cancel_stop(self, order_id, key):
         send_order(self, "cancel", dict(variety="STOPLOSS", orderid=str(order_id)), key)
+        self._invalidate_reads()
+
+    def cancel_order(self, order_id, key):
+        """Cancel an entry or exit limit that is still working at the broker."""
+        send_order(self, "cancel", dict(variety="NORMAL", orderid=str(order_id)), key)
         self._invalidate_reads()

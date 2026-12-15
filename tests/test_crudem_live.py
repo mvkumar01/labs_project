@@ -26,6 +26,7 @@ class Broker:
         self.qty, self.orders, self.cancels, self.status = 0, [], [], {}
         self.ltp, self.seq, self.fill_px, self.fill = 9800.0, 0, 9800.0, True
         self.stop_status = "TRIGGER PENDING"
+        self.rest, self.partial = False, 0         # rest: a DAY limit stays open with `partial` filled until cancelled
 
     def get_position(self):
         return Position(SYMBOL, self.qty, "LONG" if self.qty > 0 else "SHORT") if self.qty else Position(None, 0, None)
@@ -41,11 +42,21 @@ class Broker:
     def place_order(self, *, side, symbol, qty, price, idempotency_key):
         oid = self._id()
         self.orders.append(("entry", side, qty, price))
+        if self.rest:
+            self.qty += self.partial if side == "LONG" else -self.partial
+            self.status[oid] = dict(status="open", filledshares=self.partial,
+                                    averageprice=self.fill_px if self.partial else 0)
+            return OrderResult(oid, "PLACED", None, {})
         filled = qty if self.fill else 0
         self.qty += filled if side == "LONG" else -filled
         self.status[oid] = dict(status="complete" if self.fill else "cancelled", filledshares=filled,
                                 averageprice=self.fill_px if self.fill else 0)
         return OrderResult(oid, "PLACED", None, {})
+
+    def cancel_order(self, order_id, key):
+        self.cancels.append(key)
+        if self.status[order_id]["status"] == "open":
+            self.status[order_id]["status"] = "cancelled"
 
     def exit_all(self, *, symbol, qty, reason, idempotency_key, price=None):
         oid = self._id()
@@ -133,6 +144,8 @@ def cycle(c, b, now):
     if s.get("pending"):
         r.settle(c, USER, CID, s, b, now)
         s = r.load(c, USER, CID)
+        if s.get("pending"):                    # as process(): an order still working holds the cycle
+            return s
     if s.get("position"):
         r.manage(c, USER, CID, s, b, now)
     return r.load(c, USER, CID)
@@ -583,13 +596,14 @@ def test_exact_expiry_mapping_and_a_changed_lot_size_stops_orders(angel):
         a._resolve_symbol_meta(SYMBOL)
 
 
-def test_entries_are_ioc_limits_in_barrels_both_ways(angel):
+def test_entries_are_day_limits_in_barrels_both_ways(angel):
     a, _, sent = angel
     a.place_order(side="LONG", symbol=SYMBOL, qty=10, price=9803, idempotency_key="k")
     a.place_order(side="SHORT", symbol=SYMBOL, qty=20, price=9797, idempotency_key="k2")
     assert sent[0][1]["transactiontype"] == "BUY" and sent[1][1]["transactiontype"] == "SELL"
     assert sent[0][1]["quantity"] == 10 and sent[1][1]["quantity"] == 20
-    assert all(s[1]["duration"] == "IOC" and s[1]["ordertype"] == "LIMIT" and s[1]["exchange"] == "MCX"
+    # Angel refuses IOC algo orders on MCX (AB1007, 14 Dec 2026): DAY, cancelled by the runner when unfilled
+    assert all(s[1]["duration"] == "DAY" and s[1]["ordertype"] == "LIMIT" and s[1]["exchange"] == "MCX"
                and s[1]["producttype"] == "CARRYFORWARD" for s in sent)
 
 
@@ -615,7 +629,10 @@ def test_exit_closes_the_held_side_and_never_more(angel):
     a._resolve_symbol_meta(SYMBOL)
     held(a, -10)
     a.exit_all(symbol=SYMBOL, qty=10, reason="target", idempotency_key="k", price=9803)
-    assert sent[0][1]["transactiontype"] == "BUY"
+    assert sent[0][1]["transactiontype"] == "BUY" and sent[0][1]["duration"] == "DAY"
+    a.cancel_order("1", "k|cancel1")
+    assert sent[1] == ("cancel", dict(variety="NORMAL", orderid="1"))
+    sent.pop()
     assert a.exit_all(symbol=SYMBOL, qty=20, reason="target", idempotency_key="k2", price=9803).status == "NO_POSITION"
     a._position = []
     assert a.exit_all(symbol=SYMBOL, qty=10, reason="target", idempotency_key="k3", price=9803).status == "NO_POSITION"
@@ -662,3 +679,61 @@ def test_market_data_is_kite_and_limits_cross_the_touch(angel):
     a, _, _ = angel
     assert a.get_ltp(SYMBOL) == 9800
     assert a.limit(SYMBOL, buy=True) == 9803 and a.limit(SYMBOL, buy=False) == 9797
+
+
+# ───────────────────── DAY limits: Angel refuses IOC algo orders on MCX (AB1007) ──
+def test_a_working_entry_is_cancelled_after_the_wait_and_retried(conn):
+    b = Broker()
+    b.rest = True
+    s = open_position_no_manage(conn, b)
+    assert s["pending"] and b.cancels == []
+    s = cycle(conn, b, later(r.ORDER_WAIT_S - 1))
+    assert s["pending"] and b.cancels == []                                   # not yet
+    b.status["o1"]["status"] = "open"                                          # the first cancel does not land
+    b.cancel_order = lambda order_id, key: b.cancels.append(key)
+    s = cycle(conn, b, later(r.ORDER_WAIT_S))
+    assert len(b.cancels) == 1 and b.cancels[0].endswith("|cancel1") and s["pending"]["cancel_tries"] == 1
+    cycle(conn, b, later(r.ORDER_WAIT_S + 2))
+    assert len(b.cancels) == 1                                                 # retries wait CANCEL_RETRY_S
+    cycle(conn, b, later(r.ORDER_WAIT_S + r.CANCEL_RETRY_S))
+    assert b.cancels[-1].endswith("|cancel2")
+    b.status["o1"]["status"] = "cancelled"
+    s = cycle(conn, b, later(r.ORDER_WAIT_S + r.CANCEL_RETRY_S + 1))
+    assert s["pending"] is None and s["position"] is None
+    assert [o[0] for o in b.orders] == ["entry"]
+
+
+def test_a_partly_filled_entry_keeps_the_filled_part_with_its_stop(conn):
+    b = Broker()
+    b.rest, b.partial = True, 10
+    s = r.load(conn, USER, CID)
+    r.queue(conn, USER, CID, s, action="ENTER", symbol=SYMBOL, qty=20, side=1, price=b.ltp, dry=False, now=NOW,
+            rule=RULE_LONG, atr=None, signal_ts="x")
+    r.settle(conn, USER, CID, s, b, NOW)
+    s = cycle(conn, b, later(r.ORDER_WAIT_S))                  # cancel asked; the next read books what filled
+    assert s["pending"] and b.cancels
+    s = cycle(conn, b, later(r.ORDER_WAIT_S + 1))
+    assert s["position"]["qty"] == 10 and s["pending"] is None
+    assert b.orders[-1] == ("stop", "LONG", 10, s["position"]["stop"])
+
+
+def test_a_working_exit_is_cancelled_and_sent_again(conn):
+    b = Broker()
+    p = open_position(conn, b)["position"]
+    b.ltp = p["target"]
+    cycle(conn, b, later(2))                                   # cancels the resting stop
+    b.fill = False
+    real_exit = b.exit_all
+    def resting_exit(**kw):
+        res = real_exit(**kw)
+        b.status[res.broker_order_id] = dict(status="open", filledshares=0, averageprice=0)
+        return res
+    b.exit_all = resting_exit
+    s = cycle(conn, b, later(4))
+    assert s["pending"]["action"] == "EXIT"
+    s = cycle(conn, b, later(4 + r.ORDER_WAIT_S))
+    assert b.cancels[-1].endswith("|cancel1")
+    b.fill, b.exit_all = True, real_exit
+    s = cycle(conn, b, later(5 + r.ORDER_WAIT_S))               # cancelled with nothing filled: sent again
+    assert s["position"] is None
+    assert [o[0] for o in b.orders] == ["entry", "stop", "exit", "exit"]

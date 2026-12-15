@@ -6,8 +6,10 @@ signals are the engine's (live/engine/crudem_combo_engine.py), on the same serie
 What differs from the dry runner (live/crudem_runner.py):
   - the decision waits SETTLE_S into the minute. The dry runner decides 0-2 s after it, and 3 of its 4 unexplained
     differences from paper in Oct 2026 flip on a 1-3 point change in that candle's close: the candle was not final;
-  - the entry is an IOC limit through the touch, not a fill at the last price, and a signal more than
-    ENTRY_WINDOW_S into the minute is skipped;
+  - the entry is a limit through the touch, not a fill at the last price, and a signal more than ENTRY_WINDOW_S into
+    the minute is skipped. Entry and exit limits are DAY orders: Angel refuses IOC algo orders on MCX ("AB1007", the
+    first live entry, 14 Dec 2026), so one still working ORDER_WAIT_S after it was sent is cancelled and whatever
+    filled is booked (an exit goes again at a fresh price);
   - the fill sets the stop and target. The resting stop is sent at once, and if the broker refuses or later kills it
     the position is closed: this strategy does not hold a position without a stop at the broker;
   - an exit by the bot first cancels the stop and sees it dead, so two exits can never both fill and reverse the
@@ -45,6 +47,8 @@ ENTRY_WINDOW_S = 25         # the dry runner's CANDLE_WAIT_S: later than this a 
 FIRST_MINUTE, LAST_ENTRY = time(9, 1), cr.EOD_EXIT
 MARGIN_REFRESH_S = 300
 CANCEL_RETRY_S = 5
+ORDER_WAIT_S = 10           # a DAY entry or exit limit still working this long after it was sent is cancelled
+CANCEL_ALERT_TRIES = 3
 STOP_RECHECK_S = 60
 POSITION_GRACE_S = 10       # the position book can lag the order book just after a fill
 NOT_SENT = {"GATE_BLOCKED", "PRICE_SKIP", "NO_POSITION"}
@@ -255,6 +259,9 @@ def settle(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
         order = adapter.get_order_status(row["broker_order_id"])
         status, filled, avg = ex._order_fields(order)
         if status not in ex._FILLED_STATUSES | ex._DEAD_STATUSES:
+            if cancel_working(cid, intent, row["broker_order_id"], adapter, now):
+                save(conn, user, cid, s)
+                conn.commit()
             return
         if status in ex._FILLED_STATUSES and filled != intent["qty"]:
             # Barrels were proven on Angel's margin calculator, not on a fill. A broker reporting otherwise must
@@ -268,6 +275,28 @@ def settle(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
         finish(conn, user, cid, s, intent, 0, None, now)  # entry consumed; a latched exit goes again next cycle
     else:       # PENDING or FAILED with no order id: it may have reached the broker
         block(conn, user, cid, s, "CRUDEOILM order outcome is uncertain; check the broker's order book before continuing.")
+
+
+def cancel_working(cid: str, intent: dict, order_id: str, adapter, now: datetime) -> bool:
+    """Cancel a DAY entry or exit limit still working ORDER_WAIT_S after it was sent, retrying every CANCEL_RETRY_S
+    until the broker shows it filled or dead. True when a cancel was asked for (the intent changed)."""
+    if (now - clock(intent["created"])).total_seconds() < ORDER_WAIT_S:
+        return False
+    last = intent.get("cancelled_at")
+    if last and (now - clock(last)).total_seconds() < CANCEL_RETRY_S:
+        return False
+    intent["cancel_tries"] = int(intent.get("cancel_tries") or 0) + 1
+    intent["cancelled_at"] = stamp(now)
+    if intent["cancel_tries"] == CANCEL_ALERT_TRIES:
+        alert(f"{intent['action']} order {order_id} on {intent['symbol']} still working after "
+              f"{CANCEL_ALERT_TRIES} cancels; check the broker's order book")
+    log.warning("%s order %s still working after %ds; cancelling (try %d) | conn=%s", intent["action"], order_id,
+                ORDER_WAIT_S, intent["cancel_tries"], cid)
+    try:
+        adapter.cancel_order(order_id, f"{intent['key']}|cancel{intent['cancel_tries']}")
+    except Exception as e:                 # usually it has just filled; the next read shows it
+        log.warning("order cancel failed: %s %s | conn=%s", type(e).__name__, str(e)[:160], cid)
+    return True
 
 
 def queue(conn, user: str, cid: str, s: dict, *, action: str, symbol: str, qty: int, side: int, price: float, dry: bool,
