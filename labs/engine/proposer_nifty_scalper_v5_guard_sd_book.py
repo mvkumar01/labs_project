@@ -18,7 +18,7 @@ from storage.db import get_conn
 
 BOOK = tracker.NIFTY_SCALPER_V5_GUARD_SD
 DEFAULT_START = '2026-06-08'                     # the first session of the tick history
-FORWARD_START = '2026-12-15'
+FORWARD_START = '2026-12-16'
 HISTORY = Path(__file__).with_name('proposer_nifty_scalper_v5_guard_sd_seed.json')
 
 

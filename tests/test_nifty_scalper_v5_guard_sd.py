@@ -35,7 +35,7 @@ def test_same_book_as_the_guard_plus_the_stand_down():
     assert not tracker.GUARD_BOOKS[guard.key].forming_stand_down
     for day in ("2026-07-01", "2026-12-15"):
         assert nifty._params(day, sd, 0.31) == nifty._params(day, guard, 0.31)
-    assert tick_replay.TICK_BOOKS[sd.key] == v5sd.FORWARD_START == "2026-12-15"
+    assert tick_replay.TICK_BOOKS[sd.key] == v5sd.FORWARD_START == "2026-12-16"
 
 
 def test_history_is_the_seed_and_matches_the_research(tmp_path, monkeypatch):
@@ -43,19 +43,19 @@ def test_history_is_the_seed_and_matches_the_research(tmp_path, monkeypatch):
     monkeypatch.setattr(v5sd, "get_conn", lambda: sqlite3.connect(db))
     total = 0
     while True:
-        r = v5sd.run_backfill(end_date="2026-12-14", limit=20)
+        r = v5sd.run_backfill(end_date="2026-12-15", limit=20)
         total += len(r["done"])
         if not r["remaining"]:
             break
-    assert total == 121
+    assert total == 122
     with sqlite3.connect(db) as conn:
         rows, trades, stats = v5sd.tab_data(conn)
-        assert rows[-1]["trade_date"] == "2026-06-08" and rows[0]["trade_date"] == "2026-12-14"
+        assert rows[-1]["trade_date"] == "2026-06-08" and rows[0]["trade_date"] == "2026-12-15"
         assert all(r["backfill"] for r in rows)
         assert round(stats["net_total"] / 1e5, 2) == 13.42
         assert len(trades) == 57 and sum(1 for t in trades if t["exit_rule"] == "spot_floor") == 2
         assert sum(1 for r in rows if (r["net_rs"] or 0) < 0) == 2
-        assert stats["blocked_days"]["forming_stand_down"] == 40
+        assert stats["blocked_days"]["forming_stand_down"] == 41
         assert {r["replay"] for r in rows} == {"pramanaa_depth_ohlc", "pramanaa_depth", "ticks"}
 
 
@@ -74,7 +74,7 @@ def test_dashboard_renders_the_tab(tmp_path, monkeypatch):
 
     db = tmp_path / "paper.db"
     monkeypatch.setattr(v5sd, "get_conn", lambda: sqlite3.connect(db))
-    while v5sd.run_backfill(end_date="2026-12-14", limit=20)["remaining"]:
+    while v5sd.run_backfill(end_date="2026-12-15", limit=20)["remaining"]:
         pass
     monkeypatch.setattr("storage.db.get_conn", lambda: sqlite3.connect(db))
     app = Flask(__name__, template_folder="../templates")

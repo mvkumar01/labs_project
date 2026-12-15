@@ -102,7 +102,7 @@ def test_which_days_replay_on_ticks(archive):
     v5, v5g, v5sd = tr.NIFTY_SCALPER_V5.key, tr.NIFTY_SCALPER_V5_GUARD.key, tr.NIFTY_SCALPER_V5_GUARD_SD.key
     assert set(tk.TICK_BOOKS) == {b.key for b in BOOKS} | {v5, v5g, v5sd}
     assert not tk.wants_ticks(v5g, "2026-12-04") and tk.wants_ticks(v5g, "2026-12-07")   # history = the seed
-    assert not tk.wants_ticks(v5sd, "2026-12-14") and tk.wants_ticks(v5sd, "2026-12-15")
+    assert not tk.wants_ticks(v5sd, "2026-12-15") and tk.wants_ticks(v5sd, "2026-12-16")
     assert all(tk.TICK_BOOKS[b.key] == "2026-10-27" for b in BOOKS)
     assert not tk.wants_ticks(v5, "2026-11-11") and tk.wants_ticks(v5, "2026-11-12")
     assert tk.ticks_for(v3, DAY, DAY) is None                                        # not a tick book (V3 Pramanaa clock)
