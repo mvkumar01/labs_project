@@ -295,6 +295,11 @@ class TickMarket(KiteMarket):
         """The index at IST second `when` (the last 90 s) from the ticks, or None."""
         return self.feed.price_at(profile.kite_token, when.replace(tzinfo=IST).timestamp())
 
+    def minute_open(self, minute: datetime, upto: datetime, profile: Instrument) -> float | None:
+        """The index's first tick in IST minute `minute`, received no later than `upto`, or None."""
+        start = minute.replace(tzinfo=IST).timestamp()
+        return self.feed.first_between(profile.kite_token, start, min(start + 60, upto.replace(tzinfo=IST).timestamp()))
+
     def quote(self, symbol: str, profile: Instrument = SENSEX_I) -> dict | None:
         key = f"{profile.segment}:{symbol}"
         token = self._tokens.get(key)
@@ -503,6 +508,40 @@ def entry_block(now: datetime, side: str, spot: float, cache: dict, bars_fn=None
     if candle is None:
         return "candle_unknown"
     return eb.REASON_CANDLE if eb.small_body(*candle) else None
+
+
+STAND_DOWN_KEY = "stand_down_day"
+
+
+def forming_open(judged: datetime, market, profile: Instrument = NIFTY_I, candle_fn=None) -> float | None:
+    """The open of the 1-min NIFTY candle forming at `judged`: the first index tick of that minute, else the broker's
+    candle for the minute (the collector's source, cut short while it forms); None when neither has it."""
+    minute = judged.replace(second=0, microsecond=0)
+    read = getattr(market, "minute_open", None)
+    first = read(minute, judged, profile) if read is not None else None
+    if first:
+        return float(first)
+    candle = (candle_fn or broker_candle)(minute)
+    return float(candle[0]) if candle and candle[0] else None
+
+
+def stand_down(user_id: str, conn_id: str, trade_date: str, dry_run: bool, judged: datetime, side: str, spot: float,
+               market, open_fn=None) -> str | None:
+    """Nifty Scalper V5 guard stand-down: why a fresh ENTER is held, or None. Once an entry's forming candle is against
+    it the day takes no more entries; the day is stored on the connection (per mode), so a restart keeps it. An
+    unknown forming open holds this entry only."""
+    day = f"{trade_date}|{'dry' if dry_run else 'live'}"
+    if svc.get_config(user_id, conn_id, STAND_DOWN_KEY) == day:
+        return eb.REASON_STAND_DOWN
+    minute_open = (open_fn or forming_open)(judged, market)
+    if minute_open is None:
+        return eb.REASON_FORMING_UNKNOWN
+    if eb.forming_against(side, spot, minute_open):
+        svc.set_config(user_id, conn_id, STAND_DOWN_KEY, day)
+        log.warning("stand-down: %s entry with the forming candle against it (NIFTY %.2f, minute open %.2f at %s); "
+                    "no more entries today | conn=%s", side, spot, minute_open, judged.strftime("%H:%M:%S"), conn_id)
+        return eb.REASON_STAND_DOWN
+    return None
 
 
 def guard_block(user_id: str, conn_id: str, trade_date: str, dry_run: bool, now: datetime, ctx: dict,
@@ -1242,6 +1281,13 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                 log.info("entry held (%s): print %s %s %s, NIFTY %.2f, India VIX high %s | conn=%s", why,
                          snap.get("x5_asof"), snap.get("x5"), sig.side, spot,
                          "unknown" if vix is None else f"{vix:.2f}", conn_id)
+                sig = pe.Signal("HOLD", reason=why)
+        if (sig.action == "ENTER" and not is_open and strategy in pe.STAND_DOWN_VERSIONS
+                and now.time() < ENTRY_CUTOFF):
+            why = stand_down(user_id, conn_id, trade_date, dry_run, judged, sig.side, spot, market)
+            if why:
+                log.info("entry held (%s): print %s %s %s, NIFTY %.2f at %s | conn=%s", why, snap.get("x5_asof"),
+                         snap.get("x5"), sig.side, spot, judged.strftime("%H:%M:%S"), conn_id)
                 sig = pe.Signal("HOLD", reason=why)
         if sig.reason in ("against_the_day", "day_move_unknown"):
             log.info("entry held (%s): print %s %s, day move %s pts, needs %s with the trade", sig.reason,

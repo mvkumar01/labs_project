@@ -23,6 +23,16 @@ CPR_ROOM_PTS = 15.0
 CPR_KEYS = ("S3", "S2", "S1", "BC", "P", "TC", "R1", "R2", "R3")
 SESSION_OPEN = time(9, 15)
 REASON_CPR, REASON_CANDLE = "cpr_room", "reversal_candle"
+# Nifty Scalper V5 guard stand-down (Vipin, 2026-12-15): the day takes no entry after the first fresh ENTER whose
+# forming 1-min NIFTY candle is against it. Research: alphaIMB research/experiments/2026-12-15_v5_guard_floor_patterns
+# (README "Round 2", rule S2): 8 Jun - 15 Dec on ticks, in-sample, +15.66L -> +13.42L, floor exits 8 -> 2.
+REASON_STAND_DOWN, REASON_FORMING_UNKNOWN = "forming_stand_down", "forming_unknown"
+
+
+def forming_against(side: str, spot: float, minute_open: float) -> bool:
+    """The forming 1-min NIFTY candle is against a fresh entry: the index at the entry second is below the minute's
+    open for a CALL, above it for a PUT (equal is not against)."""
+    return spot < minute_open if side == "CALL" else spot > minute_open
 
 
 def small_body(o: float, h: float, l: float, c: float) -> bool:

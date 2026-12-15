@@ -37,7 +37,7 @@ def test_version_sets_runner_clock_and_preset():
     assert live_routes.STRATEGY_PRESETS["nifty_scalper_v5_guard"] == ("proposer", G)
     assert "nifty_scalper_v5_guard" in live_routes.ACTIVE_PRESETS
     assert "nifty_scalper_v5_guard" not in live_routes.NIFTY_SCALPER_PRESETS
-    assert ex.expected_decision_abi(G) == "proposer-dt25-live-v20"
+    assert ex.expected_decision_abi(G) == "proposer-dt25-live-v21"
 
 
 def _print(asof, x5="strong_bull", regime="neutral"):
@@ -105,6 +105,7 @@ def _guard_setup(monkeypatch, vix_close):
     ctx, market, feed = setup_nifty(monkeypatch)
     svc.set_config(USER, CONN, "strategy_version", G)
     monkeypatch.setattr(pr, "entry_block", lambda *a, **k: None)                       # V4's blocks: tested elsewhere
+    monkeypatch.setattr(pr, "forming_open", lambda judged, market: market.spots()["NIFTY"])   # stand-down: flat candle
     day = NOW.replace(hour=0, minute=0, second=0)
     bars = {day.replace(hour=9, minute=15) + timedelta(minutes=i): vix_close for i in range(30)}
     ctx["vix"] = vg.LiveVix(fetch=FakeKite(bars))

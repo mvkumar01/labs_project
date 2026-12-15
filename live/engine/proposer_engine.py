@@ -93,6 +93,9 @@ NIFTY_SCALPER_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V1, STRATEGY_
 ENTRY_BLOCK_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V4, STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
 # Versions whose entries pass live/engine/vix_gate.py's one-loss stop and India VIX gate (the runner applies them).
 GUARD_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
+# Versions whose day stands down at the first fresh entry with the forming 1-min NIFTY candle against it
+# (live/engine/entry_blocks.py; paper twin proposer_nifty_scalper_v5_guard_sd; Vipin, 2026-12-15).
+STAND_DOWN_VERSIONS = frozenset({STRATEGY_VERSION_NIFTY_SCALPER_V5_GUARD})
 V5_GUARD_DAY_TARGET_PCT = 0.025
 V5_GUARD_NIFTY_FLOOR_PTS = 40.0
 # OI Unwind: the paper books' rule, one index per connection (live/engine/oi_unwind_engine.py). This engine's

@@ -126,15 +126,15 @@ def guard_block(guard, day: str, now: datetime, trades: list[dict]) -> tuple[str
     return (why, vix) if why else None
 
 
-REASON_STAND_DOWN = "forming_stand_down"
+REASON_STAND_DOWN = entry_blocks.REASON_STAND_DOWN
 
 
 def forming_against(side: str, spot: float, bar) -> bool:
-    """The forming 1-min NIFTY candle is against a fresh entry: the index at the entry second is below the minute's open
-    for a CALL, above it for a PUT. No bar for the minute: not against."""
+    """The forming 1-min NIFTY candle (t, o, h, l, c) is against a fresh entry (live/engine/entry_blocks.py, the live
+    runner's rule too). No bar for the minute: not against."""
     if bar is None or spot is None:
         return False
-    return spot < bar[1] if side == "CALL" else spot > bar[1]
+    return entry_blocks.forming_against(side, spot, bar[1])
 
 
 def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = None, book=None,

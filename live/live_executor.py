@@ -89,7 +89,7 @@ PROPOSER_STRATEGY_VERSION = "proposer_dt25"
 #   the 2.5% day targets (replaces 25 / 180 s at 2.5%); 2% and 3% unchanged, no early exit.
 # v20 (2026-12-06): Nifty Scalper V5 guard (proposer_nifty_scalper_v5_guard) - the V5 paper book's target-and-floor
 #   exits, a 40-point NIFTY floor, one losing trade a day and the India VIX 16 gate; a v19 runner holds its entries.
-PROPOSER_DECISION_ABI = "proposer-dt25-live-v20"
+PROPOSER_DECISION_ABI = "proposer-dt25-live-v21"
 RUNNER_HEARTBEAT_MAX_AGE_SECONDS = 30
 
 

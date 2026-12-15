@@ -82,6 +82,13 @@ class TickFeed:
         k = bisect.bisect_right(hist, when, key=lambda h: h[0]) - 1
         return hist[k][1] if k >= 0 and when - hist[k][0] <= max_age else None
 
+    def first_between(self, token: int, start: float, end: float) -> float | None:
+        """The first price received in wall seconds [start, end] (an always-watched token, the last HISTORY_S), or None."""
+        with self._lock:
+            hist = list(self._history.get(int(token)) or ())
+        k = bisect.bisect_left(hist, start, key=lambda h: h[0])
+        return hist[k][1] if k < len(hist) and hist[k][0] <= end else None
+
     def live(self) -> bool:
         return self._ticker is not None and self._connected
 
