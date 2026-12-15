@@ -126,6 +126,17 @@ def guard_block(guard, day: str, now: datetime, trades: list[dict]) -> tuple[str
     return (why, vix) if why else None
 
 
+REASON_STAND_DOWN = "forming_stand_down"
+
+
+def forming_against(side: str, spot: float, bar) -> bool:
+    """The forming 1-min NIFTY candle is against a fresh entry: the index at the entry second is below the minute's open
+    for a CALL, above it for a PUT. No bar for the minute: not against."""
+    if bar is None or spot is None:
+        return False
+    return spot < bar[1] if side == "CALL" else spot > bar[1]
+
+
 def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = None, book=None,
                  ticks=None) -> dict:
     """Replay one session to its last recorded minute. Pure: reads market data, writes nothing. `ticks` (a
@@ -190,6 +201,7 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
 
     blocks = book.key in tr.ENTRY_BLOCK_BOOKS
     guard, held = tr.GUARD_BOOKS.get(book.key), []
+    stood_down = False                           # Guard.forming_stand_down: the day has stopped taking entries
     cpr_bars = (lambda d: kite_index.with_last_bar("NIFTY", d, nifty_bars(d))) if official else nifty_bars
     cpr = entry_blocks.previous_cpr(dday, cpr_bars) if blocks else None
     ratio = nbars[0][1] / sbars[0][1]
@@ -312,6 +324,13 @@ def simulate_day(day: str, *, book_before: float = 0.0, now: datetime | None = N
                     if why:
                         held.append({"ts": now_.isoformat(timespec="seconds"), "side": sig.side, "reason": why[0],
                                      "vix": None if why[1] is None else round(why[1], 2)})
+                        sig = pe.Signal("HOLD")
+                if (guard is not None and guard.forming_stand_down and sig.action == "ENTER"
+                        and now_.time() < tr.ENTRY_CUTOFF):
+                    stood_down = stood_down or forming_against(sig.side, spot, n_at.get(t))
+                    if stood_down:
+                        held.append({"ts": now_.isoformat(timespec="seconds"), "side": sig.side,
+                                     "reason": REASON_STAND_DOWN, "vix": None})
                         sig = pe.Signal("HOLD")
                 if sig.action == "ENTER" and now_.time() < tr.ENTRY_CUTOFF:
                     typ = "CE" if sig.side == "CALL" else "PE"

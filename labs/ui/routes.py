@@ -410,6 +410,7 @@ LIVE_TABS = {
     "proposer_nifty_v4_dt25": "Nifty Scalper V4 2.5%",
     "proposer_nifty_scalper_v5": "Nifty Scalper V5",
     "proposer_nifty_scalper_v5_guard": "Nifty Scalper V5 guard",
+    "proposer_nifty_scalper_v5_guard_sd": "Nifty Scalper V5 guard · stand-down",
     "proposer_nifty_v4_fc": "Nifty Scalper V4 1.5% · fixed clock",
     "proposer_nifty_v4_dt25_fc": "Nifty Scalper V4 2.5% · fixed clock",
     "proposer_v3_dt35_clock": "Sensex V3 3.5% · Pramanaa timing",
@@ -479,6 +480,7 @@ def live_strategy():
     proposer_nifty_v4_dt25_rows, proposer_nifty_v4_dt25_trades, proposer_nifty_v4_dt25_stats = [], [], {}
     proposer_nifty_scalper_v5_rows, proposer_nifty_scalper_v5_trades, proposer_nifty_scalper_v5_stats = [], [], {}
     proposer_nifty_scalper_v5_guard_rows, proposer_nifty_scalper_v5_guard_trades, proposer_nifty_scalper_v5_guard_stats = [], [], {}
+    proposer_nifty_scalper_v5_guard_sd_rows, proposer_nifty_scalper_v5_guard_sd_trades, proposer_nifty_scalper_v5_guard_sd_stats = [], [], {}
     proposer_nifty_v4_fc_rows, proposer_nifty_v4_fc_trades, proposer_nifty_v4_fc_stats = [], [], {}
     proposer_nifty_v4_dt25_fc_rows, proposer_nifty_v4_dt25_fc_trades, proposer_nifty_v4_dt25_fc_stats = [], [], {}
     proposer_v3_dt35_clock_rows, proposer_v3_dt35_clock_trades, proposer_v3_dt35_clock_stats = [], [], {}
@@ -1155,6 +1157,16 @@ def live_strategy():
                 if "no such table" not in str(exc):
                     proposer_nifty_scalper_v5_guard_stats = {"error": str(exc)}
 
+        # Nifty Scalper V5 guard · stand-down (paper).
+        if active_live_tab == "proposer_nifty_scalper_v5_guard_sd":
+            try:
+                from labs.engine.proposer_nifty_scalper_v5_guard_sd_book import tab_data as proposer_nifty_scalper_v5_guard_sd_tab_data
+                (proposer_nifty_scalper_v5_guard_sd_rows, proposer_nifty_scalper_v5_guard_sd_trades,
+                 proposer_nifty_scalper_v5_guard_sd_stats) = proposer_nifty_scalper_v5_guard_sd_tab_data(conn, date_clause, date_params)
+            except Exception as exc:
+                if "no such table" not in str(exc):
+                    proposer_nifty_scalper_v5_guard_sd_stats = {"error": str(exc)}
+
         # Nifty Scalper V4 1.5% · fixed clock (paper).
         if active_live_tab == "proposer_nifty_v4_fc":
             try:
@@ -1648,6 +1660,9 @@ def live_strategy():
         proposer_nifty_scalper_v5_guard_rows=proposer_nifty_scalper_v5_guard_rows,
         proposer_nifty_scalper_v5_guard_trades=proposer_nifty_scalper_v5_guard_trades,
         proposer_nifty_scalper_v5_guard_stats=proposer_nifty_scalper_v5_guard_stats,
+        proposer_nifty_scalper_v5_guard_sd_rows=proposer_nifty_scalper_v5_guard_sd_rows,
+        proposer_nifty_scalper_v5_guard_sd_trades=proposer_nifty_scalper_v5_guard_sd_trades,
+        proposer_nifty_scalper_v5_guard_sd_stats=proposer_nifty_scalper_v5_guard_sd_stats,
         proposer_nifty_v4_fc_rows=proposer_nifty_v4_fc_rows,
         proposer_nifty_v4_fc_trades=proposer_nifty_v4_fc_trades,
         proposer_nifty_v4_fc_stats=proposer_nifty_v4_fc_stats,
@@ -1937,6 +1952,24 @@ def proposer_nifty_scalper_v5_backfill():
 def proposer_nifty_scalper_v5_guard_backfill():
     """Backfill bounded batches of the Nifty Scalper V5 guard paper book."""
     from labs.engine.proposer_nifty_scalper_v5_guard_book import DEFAULT_START, run_backfill
+    try:
+        limit = min(max(int(request.args.get("limit", 5)), 1), 20)
+    except (TypeError, ValueError):
+        limit = 5
+    try:
+        return jsonify(run_backfill(
+            start_date=request.args.get("start", DEFAULT_START),
+            end_date=request.args.get("end"),
+            limit=limit,
+        ))
+    except Exception as exc:
+        return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
+
+
+@labs_bp.route("/api/proposer_nifty_scalper_v5_guard_sd/backfill", methods=["POST"])
+def proposer_nifty_scalper_v5_guard_sd_backfill():
+    """Backfill bounded batches of the Nifty Scalper V5 guard stand-down paper book."""
+    from labs.engine.proposer_nifty_scalper_v5_guard_sd_book import DEFAULT_START, run_backfill
     try:
         limit = min(max(int(request.args.get("limit", 5)), 1), 20)
     except (TypeError, ValueError):
