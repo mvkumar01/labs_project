@@ -35,6 +35,7 @@ import pandas as pd
 from config.labs_config import ARCHIVE_DIR, DATA_DIR, SHARED_LIVE_DIR, UNDERLYINGS
 from storage.live_db import get_live_conn, init_live_db
 from live import live_executor as ex
+from live.brokers import order_transport as ot
 from live import live_runner as lr
 from live import live_service as svc
 from live import strategy_slots as slots
@@ -1539,10 +1540,13 @@ def run(task_id: str | None = None, max_cycles: int | None = None, adapter_facto
                 log.error("predictor feed error: %s", e)
             try:
                 proposer_connections = set()
+                warm = lr.market_session_available(now) and now.time() <= dtime(15, 31)
                 for user_id, conn_id in svc.runner_connections():
                     if not ex.is_proposer_strategy(svc.get_config(user_id, conn_id, "strategy_version")):
                         continue
                     proposer_connections.add((user_id, conn_id))
+                    if warm and max_cycles is None:
+                        ot.keep_warm(user_id, conn_id)     # the next order skips a new proxy tunnel
                     try:
                         any_open |= bool(process_connection(user_id, conn_id, ctx=ctx, feed=feed,
                                                             market=market, now=now,

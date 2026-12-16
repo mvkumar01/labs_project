@@ -368,6 +368,23 @@ def usage(c, route_id, now=None):
     }
 
 
+def order_endpoint(user_id, conn_id):
+    """(endpoint, broker) of an armed LIVE connection's verified order route, for keeping its
+    tunnel warm (order_transport.keep_warm); None when the connection could not send an order.
+    Records no request and spends no route or account budget."""
+    with contextlib.closing(get_live_conn()) as c:
+        r = resolve_route(c, user_id, conn_id)
+        if (
+            svc.get_mode(user_id, conn_id, c) != "LIVE_ARMED"
+            or not svc.is_armed(user_id, conn_id, c)
+            or svc.is_kill_switch_on(user_id, conn_id, c)
+        ):
+            return None
+        broker = (svc.get_connection(user_id, conn_id, c) or {}).get("broker")
+        endpoint = validate_endpoint(svc._fernet().decrypt(r["endpoint_enc"]).decode())
+        return endpoint, broker
+
+
 def reserve(user_id, conn_id, operation, intent_key, *, broker=None, identity=None):
     if operation not in ("entry", "exit", "modify", "cancel") or not intent_key:
         raise ControlError("Valid order operation and intent key required")

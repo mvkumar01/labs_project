@@ -814,6 +814,8 @@ def place_idempotent(adapter, *, user_id: str, conn_id: str, idem_key: str,
         svc.update_order_ledger(idem_key, limit_price=price, conn=conn)
         steps.mark("price")
 
+    from live.brokers import order_transport as transport
+    transport.clear_last_tunnel()
     try:
         if action == "STOP":
             result = adapter.place_stop(side=side, symbol=symbol, qty=qty, trigger=price,
@@ -850,8 +852,8 @@ def place_idempotent(adapter, *, user_id: str, conn_id: str, idem_key: str,
     snap = (result.raw or {}).get("status_snapshot") or {}
     exch = next((snap.get(k) for k in ("exchorderupdatetime", "exchtime", "exchange_timestamp",
                                        "updatetime", "order_timestamp") if snap.get(k)), None)
-    log.info("order timing | conn=%s %s %s | %s | broker ack %s exchange %s | %s",
-             conn_id, action, symbol, steps.text(), acked_at, exch, result.status)
+    log.info("order timing | conn=%s %s %s | %s tunnel=%s | broker ack %s exchange %s | %s",
+             conn_id, action, symbol, steps.text(), transport.last_tunnel(), acked_at, exch, result.status)
     return result
 
 

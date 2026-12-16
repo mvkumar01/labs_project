@@ -12,6 +12,13 @@ from live.brokers import order_transport as transport
 from storage import live_db
 
 
+@pytest.fixture(autouse=True)
+def _reset_transport_pool():
+    transport._reset_pool()      # kept order connections must not leak between tests
+    yield
+    transport._reset_pool()
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live_db, "LIVE_DB_PATH", tmp_path / "live.db")
