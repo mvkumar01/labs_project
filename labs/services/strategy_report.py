@@ -185,6 +185,12 @@ def normalize(row, spec, key):
     charges = number(pick(row, 'charges_rs', 'charges_total', 'costs_rs'))
     slippage = number(row.get('slippage_rs'))
     net = number(pick(row, 'net_rs', 'net_pnl'))
+    if (charges is None and key == 'sensex_alpha' and status != 'open' and gross is not None
+            and ep is not None and xp is not None and qty is not None):
+        # sensex_alpha_inverted_trades keeps gross only (ask in / bid out); BSE charges are
+        # fixed by those prices, as on the Overview card.
+        from labs.engine.charges import sensex_round_trip_charges
+        charges = sensex_round_trip_charges(ep, xp, int(qty))['total']
     costs = charges + (slippage or 0) if charges is not None else None
     if net is None and gross is not None and costs is not None:
         net = gross - costs
