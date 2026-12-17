@@ -1387,8 +1387,9 @@ def status():
     reconcile_blocked = svc.get_config_int(user_id, conn_id, "reconcile_blocked") == 1
     date_from, date_to = _status_date_range()
     day = svc.get_day_pnl(user_id, conn_id)
-    trades = svc.trade_history(user_id, conn_id, limit=100,
-                               date_from=date_from, date_to=date_to)
+    # Trade history covers the whole account: every strategy slot's trades, each named in the Strategy column.
+    trades = svc.trade_history(user_id, account, limit=100,
+                               date_from=date_from, date_to=date_to, whole_account=True)
     open_mtm = svc.open_position_mtm(user_id, conn_id)
     connection = svc.get_connection(user_id, conn_id) or {}
     if (

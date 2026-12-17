@@ -949,8 +949,13 @@ def record_trade(user_id: str, conn_id: str, *, side: str, symbol: str,
 # ══════════════════════════════════════════════════════════════════════════
 def trade_history(user_id: str, conn_id: str, trade_date: str = None,
                   limit: int = 100, conn: sqlite3.Connection = None,
-                  date_from: str = None, date_to: str = None) -> dict:
+                  date_from: str = None, date_to: str = None,
+                  whole_account: bool = False) -> dict:
     """Completed live_trades for one user's selected broker connection.
+
+    whole_account=True reads the connection and every strategy slot on it
+    (strategy_slots.family_sql), so the Live page's trade history lists all
+    the account's strategies, not just the slot that is selected.
 
     Date filtering: pass `date_from`/`date_to` (inclusive IST dates) for a
     range; `trade_date` remains as a single-day shorthand. Default = today.
@@ -966,7 +971,13 @@ def trade_history(user_id: str, conn_id: str, trade_date: str = None,
             date_from, date_to = date_to, date_from
         limit = max(1, min(int(limit or 100), 500))
         date_expr = "substr(COALESCE(exit_time, entry_time, ''), 1, 10)"
-        params = (user_id, conn_id, date_from, date_to)
+        if whole_account:
+            from live import strategy_slots
+            who = strategy_slots.family_sql("conn_id")
+            params = (user_id, *strategy_slots.family_args(conn_id), date_from, date_to)
+        else:
+            who = "conn_id = ?"
+            params = (user_id, conn_id, date_from, date_to)
         summary = conn.execute(
             f"SELECT "
             f"COALESCE(SUM(CASE WHEN dry_run = 0 THEN COALESCE(net_pnl, pnl) END), 0) AS live_pnl, "
@@ -975,7 +986,7 @@ def trade_history(user_id: str, conn_id: str, trade_date: str = None,
             f"SUM(CASE WHEN dry_run = 1 THEN 1 ELSE 0 END) AS dry_count, "
             f"COUNT(*) AS trade_count "
             f"FROM live_trades "
-            f"WHERE user_id = ? AND conn_id = ? AND {date_expr} BETWEEN ? AND ?",
+            f"WHERE user_id = ? AND {who} AND {date_expr} BETWEEN ? AND ?",
             params,
         ).fetchone()
         rows = conn.execute(
@@ -983,8 +994,10 @@ def trade_history(user_id: str, conn_id: str, trade_date: str = None,
             f"COALESCE(net_pnl, pnl) AS pnl, gross_pnl, charges_total, net_pnl, "
             f"charges_json, entry_time, exit_time, reason, strategy, dry_run "
             f"FROM live_trades "
-            f"WHERE user_id = ? AND conn_id = ? AND {date_expr} BETWEEN ? AND ? "
-            f"ORDER BY COALESCE(exit_time, entry_time, '') DESC LIMIT ?",
+            f"WHERE user_id = ? AND {who} AND {date_expr} BETWEEN ? AND ? "
+            # By instant, not text: crude rows carry +05:30 stamps, NSE rows UTC.
+            f"ORDER BY COALESCE(julianday(COALESCE(exit_time, entry_time)), 0) DESC, "
+            f"COALESCE(exit_time, entry_time, '') DESC LIMIT ?",
             (*params, limit),
         ).fetchall()
         # Per-strategy PnL breakdown (live + dry split) so the UI can filter /
@@ -996,7 +1009,7 @@ def trade_history(user_id: str, conn_id: str, trade_date: str = None,
             f"COALESCE(SUM(CASE WHEN dry_run = 1 THEN COALESCE(net_pnl, pnl) END), 0) AS dry_pnl, "
             f"SUM(CASE WHEN dry_run = 1 THEN 1 ELSE 0 END) AS dry_count "
             f"FROM live_trades "
-            f"WHERE user_id = ? AND conn_id = ? AND {date_expr} BETWEEN ? AND ? "
+            f"WHERE user_id = ? AND {who} AND {date_expr} BETWEEN ? AND ? "
             f"GROUP BY COALESCE(strategy, '(unset)') "
             f"ORDER BY 1",
             params,
