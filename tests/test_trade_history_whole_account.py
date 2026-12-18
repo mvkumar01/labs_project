@@ -62,3 +62,23 @@ def test_rows_sort_by_instant_across_ist_and_utc_stamps():
     got = svc.trade_history(USER, BASE, conn=c, date_from="2026-12-16", date_to="2026-12-16", whole_account=True)
     # 23:11 IST, then 04:17 UTC (09:47 IST) after 10:00 IST
     assert [t["trade_id"] for t in got["trades"]] == ["c", "f", "b"]
+
+
+def test_recent_orders_whole_account_lists_every_slot():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute("CREATE TABLE live_trades (user_id TEXT, conn_id TEXT, symbol TEXT, side TEXT, dry_run INTEGER, "
+              "exit_time TEXT, net_pnl REAL, pnl REAL)")
+    c.execute("CREATE TABLE live_orders (idem_key TEXT, user_id TEXT, conn_id TEXT, action TEXT, side TEXT, "
+              "symbol TEXT, dry_run INTEGER, strategy_version TEXT, created_at TEXT)")
+    for k, uid, cid, at in [("v5", USER, BASE, "2026-12-17T05:01:28+00:00"),
+                            ("om", USER, BASE + "#2", "2026-12-16T04:17:14+00:00"),
+                            ("x", USER, "u1:angelx", "2026-12-16T05:00:00+00:00"),
+                            ("y", "u2", BASE, "2026-12-16T05:00:00+00:00")]:
+        c.execute("INSERT INTO live_orders VALUES (?,?,?,'EXIT','PUT','S',0,'s',?)", (k, uid, cid, at))
+    c.execute("INSERT INTO live_trades VALUES (?,?,'S','PUT',0,'2026-12-16T04:17:17+00:00',3626.01,3626.01)",
+              (USER, BASE + "#2"))
+    rows = svc.recent_orders(USER, BASE, conn=c, whole_account=True)
+    assert [r["idem_key"] for r in rows] == ["v5", "om"]
+    assert rows[1]["net_pnl"] == 3626.01
+    assert [r["idem_key"] for r in svc.recent_orders(USER, BASE, conn=c)] == ["v5"]

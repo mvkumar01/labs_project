@@ -614,7 +614,8 @@ def update_order_ledger(idem_key: str, *, status: str = None,
 
 
 def recent_orders(user_id: str, conn_id: str, limit: int = 20,
-                  conn: sqlite3.Connection = None) -> list:
+                  conn: sqlite3.Connection = None, whole_account: bool = False) -> list:
+    """Latest live_orders of one slot, or with whole_account=True of the connection and every strategy slot on it."""
     own = conn is None
     if own:
         conn = get_live_conn()
@@ -633,6 +634,11 @@ def recent_orders(user_id: str, conn_id: str, limit: int = 20,
         # normal one-trade-per-window case this is identical to "closest".
         # ENTER rows and any unmatched EXIT get NULL. Read-only — the order
         # write path is untouched.
+        if whole_account:
+            from live import strategy_slots
+            who, who_args = strategy_slots.family_sql("o.conn_id"), strategy_slots.family_args(conn_id)
+        else:
+            who, who_args = "o.conn_id = ?", (conn_id,)
         rows = conn.execute(
             "SELECT o.*, ("
             "  SELECT COALESCE(t.net_pnl, t.pnl) FROM live_trades t "
@@ -644,9 +650,9 @@ def recent_orders(user_id: str, conn_id: str, limit: int = 20,
             "  ORDER BY t.exit_time DESC "
             "  LIMIT 1"
             ") AS net_pnl "
-            "FROM live_orders o WHERE o.user_id = ? AND o.conn_id = ? "
+            "FROM live_orders o WHERE o.user_id = ? AND " + who + " "
             "ORDER BY o.created_at DESC LIMIT ?",
-            (user_id, conn_id, limit),
+            (user_id, *who_args, limit),
         ).fetchall()
         return [dict(r) for r in rows]
     finally:

@@ -1420,7 +1420,7 @@ def status():
         "funds_available": connection.get("funds_available"),
         "funds_updated_at": connection.get("funds_updated_at"),
         "funds_error": connection.get("funds_error"),
-        "last_orders": _named(svc.recent_orders(user_id, conn_id, limit=20), "strategy_version"),
+        "last_orders": _named(svc.recent_orders(user_id, account, limit=20, whole_account=True), "strategy_version"),
         "day_target": _day_target_status(user_id, conn_id),
         "trade_date": trades.get("trade_date"),
         "date_from": trades["date_from"],
