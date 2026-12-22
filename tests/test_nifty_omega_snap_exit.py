@@ -200,3 +200,16 @@ def test_snapshots_carry_one_minute_put_and_call_flow(monkeypatch):
     data = omega.snapshots(DAY, t(DAY, '15:30'))
     assert data['pc'] == {t(DAY, '10:00'): (1500.0, 1500.0), t(DAY, '10:01'): (1605.0, 1500.0)}
     assert data['alpha'] == {t(DAY, '10:00'): 0.0}
+
+
+def test_live_flat_slot_stays_armed_after_1526(monkeypatch):
+    """A flat real-money Omega slot is not disarmed at 15:26 and places no order after it."""
+    data = put_snap_day()
+    live = Live(monkeypatch, data, dict(position='NONE'))
+    calls = []
+    monkeypatch.setattr(nr.ex, 'disarm', lambda *a, **k: calls.append(a))
+    adapter = SimpleNamespace(get_position=lambda: SimpleNamespace(qty=0))
+    for hm in ('15:26', '15:29'):
+        live.now = t(DAY, hm)
+        nr.execute('u', 'c', adapter, live.now, False)
+    assert calls == [] and live.orders == []

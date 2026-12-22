@@ -2,7 +2,10 @@
 
 After the first entry of the day, a new entry needs the arm in config 'omega_reentry', written by the exit that
 flattened the previous trade (omega.after_exit): kind 'reclaim' (PUT loss exit, the day's one re-entry) or 'fresh'
-(the day's first snap exit, one fresh signal on either side). 'taken' carries the kinds already used today."""
+(the day's first snap exit, one fresh signal on either side). 'taken' carries the kinds already used today.
+
+Unlike the other live strategies, an Omega slot is not disarmed at the end of the day: it stays armed until
+disarmed by hand."""
 from datetime import datetime, time
 import json
 from math import isfinite
@@ -184,8 +187,8 @@ def execute(user_id, conn_id, adapter, now, dry_run):
         return
 
     if minute.time() >= time(15,26):
-        if not dry_run and not position.qty:
-            ex.disarm(user_id, conn_id)
+        # No new entries after 15:26. A flat slot stays armed overnight (no auto-disarm, Vipin 22 Dec 2026):
+        # Omega's first signal often comes at 09:20-09:21, before anyone re-arms by hand.
         return
     if (not dry_run and position.qty) or svc.get_config_int(user_id, conn_id, 'reconcile_blocked'):
         return
