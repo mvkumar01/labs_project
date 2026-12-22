@@ -23,6 +23,9 @@ Rows say where they come from (`period`):
             NiftyTrader 15:25 last price - 0.5 a leg), shipped in seeds/portfolio_mgmt_backtest.csv
   backfill  entries 1 Jun 2026 - 3 Dec 2026: replayed on the labs bid/ask archive after the fact
   forward   entries from 4 Dec 2026: recorded by the paper loop after each expiry
+
+A position held now is in portfolio_mgmt_open from the evening of its entry day (record_open). It is display only:
+it never enters the P&L, and the settled event replaces it.
 """
 from __future__ import annotations
 
@@ -49,6 +52,9 @@ STT_EXERCISE = 0.00125
 VIX_TOKEN = 264969                     # NSE:INDIA VIX
 VIX_GATE = 25.0
 EVENTS = ["2026-02-01", "2027-02-01", "2029-05-31"]   # Union Budgets (and a placeholder for the next Lok Sabha result)
+# NSE / BSE weekday trading holidays, only used to tell which session is two before an expiry that has not come yet
+# (settled events use the real calendar). 2026 = NSE's published list; add 2027 when NSE publishes it.
+HOLIDAYS = {"2026-12-25", "2027-01-26"}
 SEED = Path(__file__).resolve().parent / "seeds" / "portfolio_mgmt_backtest.csv"
 BOOKS = {
     "low": {"label": "Low", "title": "Low · 2.5σ strangle", "legs": [("C", 2.5, -1), ("P", -2.5, -1)],
@@ -79,6 +85,11 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
             call_wing_in REAL, put_wing_in REAL, credit REAL, close_exit REAL, settle REAL, gross_rs REAL,
             charges_rs REAL, net_rs REAL, strategy_version TEXT, updated_at TEXT,
             PRIMARY KEY (und, expiry, book));
+        CREATE TABLE IF NOT EXISTS portfolio_mgmt_open (
+            und TEXT NOT NULL, expiry TEXT NOT NULL, book TEXT NOT NULL, entry_date TEXT NOT NULL, status TEXT NOT NULL,
+            reason TEXT, spot0 REAL, sigma REAL, vix REAL, lots INTEGER, qty INTEGER, call_strike REAL, put_strike REAL,
+            call_wing REAL, put_wing REAL, call_in REAL, put_in REAL, call_wing_in REAL, put_wing_in REAL, credit REAL,
+            updated_at TEXT, PRIMARY KEY (und, expiry, book));
         CREATE TABLE IF NOT EXISTS portfolio_mgmt_vix (trade_date TEXT PRIMARY KEY, close REAL NOT NULL, fetched_at TEXT);""")
     conn.commit()
 
@@ -175,8 +186,10 @@ def _leg_charges(und: str, side: int, px: float, intr: float, qty: int) -> float
     return es._charges(und, sold, bought, qty) + STT_EXERCISE * intr * qty
 
 
-def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix: float | None) -> list[dict]:
-    """The three books for one event of one index, on the bid/ask archive."""
+def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix: float | None,
+             *, settled: bool = True) -> list[dict]:
+    """The three books for one event of one index, on the bid/ask archive. `settled=False`: the entry only
+    (status "open"), for a position whose expiry has not come yet."""
     lot = es.lot_size(und)
     per = _period(entry)
     sig = es.sigma_before(close, entry)
@@ -204,7 +217,7 @@ def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix
     m0 = near[-1]
     spot0 = float(g0["spot"].loc[m0])
     close_exit = float(close.get(expiry, np.nan))
-    if not np.isfinite(close_exit):
+    if settled and not np.isfinite(close_exit):
         return skip_all("no official close on the expiry day", spot0=spot0)
     d = math.sqrt(N_SESSIONS) * sig
     rows = []
@@ -234,17 +247,99 @@ def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix
         credit = settle = gross = charges = 0.0
         r = {**base, "book": book, "status": "closed", "reason": None, "spot0": spot0, "lots": lots, "qty": qty,
              "close_exit": close_exit}
+        if not settled:
+            r.update(status="open", close_exit=None)
         for cp, k, side, strike, px in legs:
-            intr = max(close_exit - strike, 0.0) if cp == "C" else max(strike - close_exit, 0.0)
-            credit += -side * px
-            settle += -side * intr
-            gross += -side * (px - intr) * qty
-            charges += _leg_charges(und, side, px, intr, qty)
             name = ("call" if cp == "C" else "put") + ("_wing" if side > 0 else "")
             r[name if side > 0 else f"{name}_strike"] = strike      # call_strike / put_strike / call_wing / put_wing
             r[f"{name}_in"] = px
-        r.update(credit=credit, settle=settle, gross_rs=gross, charges_rs=charges, net_rs=gross - charges)
+            credit += -side * px
+            if not settled:
+                continue
+            intr = max(close_exit - strike, 0.0) if cp == "C" else max(strike - close_exit, 0.0)
+            settle += -side * intr
+            gross += -side * (px - intr) * qty
+            charges += _leg_charges(und, side, px, intr, qty)
+        r["credit"] = credit
+        if settled:
+            r.update(settle=settle, gross_rs=gross, charges_rs=charges, net_rs=gross - charges)
         rows.append(r)
+    return rows
+
+
+# ----------------------------------------------------------- open positions ---
+def _trading_day_before(day: date) -> date:
+    day -= timedelta(days=1)
+    while day.weekday() >= 5 or day.isoformat() in HOLIDAYS:
+        day -= timedelta(days=1)
+    return day
+
+
+def expiry_entered_on(und: str, day: str) -> tuple[str, str] | None:
+    """(expiry day, contract code) of the contract whose entry session is `day`, from the codes quoted that day."""
+    for code in _codes(und, day):
+        e = es.expiry_date_of(code, und)
+        if e is None:
+            continue
+        if e.weekday() >= 5 or e.isoformat() in HOLIDAYS:                 # it expires the session before
+            e = _trading_day_before(e)
+        entry = e
+        for _ in range(N_SESSIONS):
+            entry = _trading_day_before(entry)
+        if entry.isoformat() == day:
+            return e.isoformat(), code
+    return None
+
+
+# a settled event of the same index after the entry day has replaced the open row
+_OPEN_SQL = ("FROM portfolio_mgmt_open WHERE NOT EXISTS (SELECT 1 FROM portfolio_mgmt_events e "
+             "WHERE e.und = portfolio_mgmt_open.und AND e.expiry > portfolio_mgmt_open.entry_date)")
+
+
+def record_open(conn: sqlite3.Connection, *, now: datetime) -> dict:
+    """Store the entry of every position held now (entry day over, expiry not settled yet). Display only."""
+    ensure_tables(conn)
+    conn.execute(f"DELETE FROM portfolio_mgmt_open WHERE rowid NOT IN (SELECT portfolio_mgmt_open.rowid {_OPEN_SQL})")
+    conn.commit()
+    known = {(r[0], r[1]) for r in conn.execute("SELECT DISTINCT und, entry_date FROM portfolio_mgmt_open")}
+    have_vix = {r[0] for r in conn.execute("SELECT trade_date FROM portfolio_mgmt_vix")}
+    today, done, waiting = now.date().isoformat(), [], []
+    for und in UNDS:
+        close = es.closes(conn, und)
+        last = conn.execute("SELECT MAX(expiry) FROM portfolio_mgmt_events WHERE und=?", (und,)).fetchone()[0] or ""
+        days = es.sessions(und, (now.date() - timedelta(days=12)).isoformat(), today)
+        for prev, day in list(zip(days, days[1:]))[-4:]:
+            if day < last or day < FORWARD_FROM or (und, day) in known or (day == today and now.time() < time(15, 35)):
+                continue
+            hit = expiry_entered_on(und, day)
+            if hit is None or hit[0] <= last:
+                continue
+            if prev not in close.index or prev not in have_vix or not np.isfinite(es.sigma_before(close, day)):
+                waiting.append(f"{und} {hit[0]}")                         # the closes are not in yet
+                continue
+            rows = simulate(und, hit[0], day, hit[1], close, vix_before(conn, day), settled=False)
+            if not any(r["status"] == "open" or str(r["reason"]).startswith("gate") for r in rows):
+                waiting.append(f"{und} {hit[0]}: {rows[0]['reason']}")    # quotes not readable yet: try again
+                continue
+            cols = [c for c in COLUMNS if c not in ("period", "source", "close_exit", "settle", "gross_rs", "charges_rs",
+                                                    "net_rs", "strategy_version")]
+            stamp = now.isoformat(timespec="seconds")
+            conn.executemany(f"INSERT OR REPLACE INTO portfolio_mgmt_open ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                             [tuple({**r, "updated_at": stamp}.get(c) for c in cols) for r in rows])
+            conn.commit()
+            done.append(f"{und} {hit[0]}")
+    return {"done": done, "waiting": waiting}
+
+
+def open_rows(conn: sqlite3.Connection, book: str, now: datetime | None = None) -> list[dict]:
+    """The positions of one book held now, nearest expiry first."""
+    now = (now or datetime.now(es.IST)).replace(tzinfo=None)
+    cur = conn.execute(f"SELECT * {_OPEN_SQL} AND book=? ORDER BY expiry, und", (book,))
+    cols = [c[0] for c in cur.description]
+    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    for r in rows:
+        r["over"] = (r["expiry"], time(15, 30)) <= (now.date().isoformat(), now.time())
+        r["premium_rs"] = r["credit"] * r["qty"] if r["status"] == "open" else None
     return rows
 
 
@@ -288,7 +383,11 @@ def run_backfill(conn: sqlite3.Connection, *, end_date: str, now: datetime, limi
             break
     if vix_error and waiting:
         errors.setdefault("vix", vix_error)
-    return {"seeded": seeded, "done": done, "errors": errors, "waiting": waiting,
+    try:
+        opened = record_open(conn, now=now)
+    except Exception as exc:                                          # noqa: BLE001 - display only, never blocks a book
+        opened = {"done": [], "error": f"{type(exc).__name__}: {exc}"[:200]}
+    return {"seeded": seeded, "done": done, "errors": errors, "waiting": waiting, "open": opened,
             "remaining": max(0, len(todo) - len(done))}
 
 
@@ -336,7 +435,7 @@ def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=(), b
     for b, cfg in ((b, BOOKS[b]) for b in picked):
         sel = [r for r in rows if r["book"] == b]
         books[b] = {**cfg, **{p: summary([r for r in sel if r["period"] == p]) for p in ("backtest", "backfill", "forward")},
-                    "all": summary(sel)}
+                    "all": summary(sel), "open": open_rows(conn, b)}
     by_event = {}
     for r in rows:
         by_event.setdefault((r["expiry"], r["und"]), {})[r["book"]] = r

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import jinja2
@@ -42,6 +43,61 @@ def test_gates_skip_the_week(market, monkeypatch):
     assert all(r["status"] == "skipped" and r["reason"].startswith("gate: India VIX") for r in rows)
     monkeypatch.setattr(pm, "EVENTS", ["2026-06-01"])
     assert all("Budget" in r["reason"] for r in _sim())
+
+
+def test_entry_session_of_a_future_expiry(monkeypatch):
+    monkeypatch.setattr(pm, "_codes", lambda und, day: ["26D22", "26D29", "26D24", "27105"])
+    assert pm.expiry_entered_on("SENSEX", "2026-12-22") == ("2026-12-24", "26D24")
+    assert pm.expiry_entered_on("NIFTY", "2026-12-18") == ("2026-12-22", "26D22")
+    assert pm.expiry_entered_on("NIFTY", "2026-12-24") == ("2026-12-29", "26D29")   # Fri 25 Dec is a holiday
+    assert pm.expiry_entered_on("NIFTY", "2026-12-23") is None
+    monkeypatch.setattr(pm, "_codes", lambda und, day: ["27126"])                     # coded on a holiday: expires Mon 25 Jan
+    assert pm.expiry_entered_on("NIFTY", "2027-01-21") == ("2027-01-25", "27126")
+
+
+def test_open_position_shows_without_touching_the_figures_then_settles(market, tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / "labs.db")
+    conn.row_factory = sqlite3.Row
+    es._ensure_tables(conn)
+    pm.ensure_tables(conn)
+    c = _close_series()[:ENTRY]                                          # the expiry close is not known yet
+    conn.executemany("INSERT INTO expiry_strangle_closes VALUES (?,?,?,?,?)", [("NIFTY", d, v, "test", None) for d, v in c.items()])
+    prev = c.index[-2]
+    monkeypatch.setattr(pm, "FORWARD_FROM", "2026-05-01")
+    monkeypatch.setattr(es, "sessions", lambda und, start, end: [prev, ENTRY] if und == "NIFTY" else [])
+    monkeypatch.setattr(pm, "_codes", lambda und, day: [CODE])
+    load = es.load_options_frame
+    monkeypatch.setattr(es, "load_options_frame", lambda und, day, **k: load(und, day, **k).assign(
+        timestamp=lambda f: f.timestamp.str.replace(r"^\S+", day, regex=True)))
+    early, late = datetime(2026, 5, 29, 15, 30), datetime(2026, 5, 29, 15, 42)
+    assert pm.record_open(conn, now=early)["done"] == []                 # the entry day is not over
+    assert pm.record_open(conn, now=late)["waiting"] == [f"NIFTY {EXPIRY}"]   # no VIX close yet
+    conn.execute("INSERT INTO portfolio_mgmt_vix VALUES (?, 14.0, 'test')", (prev,))
+    assert pm.record_open(conn, now=late)["done"] == [f"NIFTY {EXPIRY}"]
+    assert pm.record_open(conn, now=late)["done"] == []                  # once
+    settled = {r["book"]: r for r in _sim(vix=14.0)}
+    for b in pm.BOOKS:
+        (r,) = pm.open_rows(conn, b, now=late)
+        assert r["status"] == "open" and not r["over"] and r["premium_rs"] == pytest.approx(r["credit"] * r["qty"])
+        for k in ("call_strike", "put_strike", "call_in", "put_in", "credit", "spot0", "sigma"):
+            assert r[k] == pytest.approx(settled[b][k])                  # the entry the settled event will record
+    assert pm.open_rows(conn, "low", now=datetime(2026, 6, 2, 15, 31))[0]["over"]
+    st = pm.tab_stats(conn, book="low")
+    assert st["books"]["low"]["all"]["events"] == 0 and st["events"] == []
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
+    html = env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=st)
+    assert "Open now" in html and "No open position" not in html and EXPIRY in html
+    pm._persist(conn, list(settled.values()))
+    assert pm.open_rows(conn, "low") == []                               # replaced by the settled event
+    assert "No open position" in env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=pm.tab_stats(conn))
+    pm.record_open(conn, now=late)
+    assert conn.execute("SELECT COUNT(*) FROM portfolio_mgmt_open").fetchone()[0] == 0
+    conn.close()
+
+
+def test_open_entry_is_a_no_trade_when_the_gate_closes_it(market):
+    rows = pm.simulate("NIFTY", EXPIRY, ENTRY, CODE, _close_series()[:ENTRY], 26.0, settled=False)
+    assert all(r["status"] == "skipped" and r["reason"].startswith("gate") for r in rows)
 
 
 def test_seed_backfill_tab_card_and_group(market, tmp_path, monkeypatch):

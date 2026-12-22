@@ -214,7 +214,7 @@ def _strangle_n2(conn, variant: str, today: str) -> dict:
 
 
 def _portfolio(conn, book: str, today: str) -> dict:
-    from labs.engine.portfolio_mgmt import CAPITAL, FUND_WEEK, summary, weekly
+    from labs.engine.portfolio_mgmt import CAPITAL, FUND_WEEK, open_rows, summary, weekly
     key = f"pm_{book}"
     rows = _rows(conn, "SELECT und, expiry, status, period, net_rs FROM portfolio_mgmt_events WHERE book=?", (book,))
     if not rows:
@@ -229,7 +229,12 @@ def _portfolio(conn, book: str, today: str) -> dict:
             + (f". Total Rs {al['net_rs']:,.0f} over {al['weeks']} traded weeks (average Rs {al['net_rs'] / al['weeks']:,.0f} a week)."
                f" Worst week Rs {al['worst_week_rs']:,.0f}. Options P&L only; the liquid fund (Rs {FUND_WEEK:,.0f} a week) "
                "is not included." if al.get("events") else "."))
-    return _card(key, MORE_BOOKS[key], weekly(rows), today, capital=CAPITAL, position="Flat between expiries",
+    try:
+        held = [r for r in open_rows(conn, book) if r["status"] == "open"]
+    except sqlite3.OperationalError:                                  # the paper loop has not made the table yet
+        held = []
+    position = "Open: " + ", ".join(f"{r['und']} expiring {r['expiry']}" for r in held) if held else "Flat"
+    return _card(key, MORE_BOOKS[key], weekly(rows), today, capital=CAPITAL, position=position,
                  trades=al.get("events", 0), note=note, backfilled=True)
 
 

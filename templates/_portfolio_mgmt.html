@@ -47,6 +47,25 @@
     {% endfor %}{% endfor %}
     </tbody></table></div>
 
+    <h2 id="pm-open" style="margin-top:24px">Open now</h2>
+    <p class="note">Shown from the evening of the entry day. Not in any figure on this page until the expiry day settles.</p>
+    {% set held = namespace(n=0) %}
+    <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Status</th><th>Entry</th><th>Expiry</th><th>Index</th><th>Spot</th>
+      <th>&sigma;</th><th>VIX</th><th>Lots</th><th>Sold call / put</th><th>Bought call / put</th><th>Net credit</th><th>Premium &#8377;</th></tr></thead><tbody>
+    {% for b, bk in pm.books.items() %}{% for r in bk.open or [] %}{% set held.n = held.n + 1 %}
+      <tr><td>{{ bk.title }}</td>
+      <td>{% if r.status != 'open' %}<span class="amber">no trade</span>{% elif r.over %}<span class="amber">waiting to settle</span>{% else %}<strong>open</strong>{% endif %}</td>
+      <td>{{ r.entry_date }}</td><td>{{ r.expiry }}</td><td>{{ r.und }}</td>
+      <td>{{ "{:,.1f}".format(r.spot0) if r.spot0 else '—' }}</td><td>{{ "%.2f"|format(100 * r.sigma) if r.sigma else '—' }}%</td>
+      <td>{{ "%.1f"|format(r.vix) if r.vix else '—' }}</td><td>{{ r.lots }}</td>
+      {% if r.status == 'open' %}
+      <td>{{ "%.0f"|format(r.call_strike) }} @ {{ "%.2f"|format(r.call_in) }} / {{ "%.0f"|format(r.put_strike) }} @ {{ "%.2f"|format(r.put_in) }}</td>
+      <td>{% if r.call_wing %}{{ "%.0f"|format(r.call_wing) }} @ {{ "%.2f"|format(r.call_wing_in) }} / {{ "%.0f"|format(r.put_wing) }} @ {{ "%.2f"|format(r.put_wing_in) }}{% else %}—{% endif %}</td>
+      <td>{{ "%.2f"|format(r.credit) }}</td><td>&#8377;{{ "{:,.0f}".format(r.premium_rs) }}</td>
+      {% else %}<td colspan="4" class="amber">{{ r.reason }}</td>{% endif %}</tr>
+    {% endfor %}{% endfor %}
+    {% if not held.n %}<tr><td colspan="13" class="muted">No open position.</td></tr>{% endif %}
+    </tbody></table></div>
     {% for b, bk in pm.books.items() %}
     <h2 id="pm-{{ b }}" style="margin-top:24px">{{ bk.title }} &middot; events</h2>
     <div class="x-table"><table class="perf"><thead><tr><th>Entry</th><th>Expiry</th><th>Index</th><th>Source</th><th>Spot</th>
