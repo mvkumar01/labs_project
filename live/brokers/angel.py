@@ -51,11 +51,24 @@ class _KeepAliveRequests:
     One session per thread; cookies are refused, so connections share nothing but the TCP pool
     to Angel and every call still carries only its own bearer token. Orders never come this way
     (they go through order_transport and the static IP); a GET read that fails on a reused
-    connection the server had dropped is retried once on a fresh one."""
+    connection the server had dropped is retried once on a fresh one.
+
+    Two ways to Angel (2026-12-25: Angel stopped accepting connections from outside India, so
+    every direct read from PythonAnywhere timed out while orders, sent through the Mumbai
+    server, could still go). A connection with an assigned route (`_ReadRoute`) uses whichever
+    way last worked. Only when no connection to Angel was made at all, so nothing can have been
+    received, is the same call tried the other way; the way that works is kept. A connection
+    with no route fails at once for DIRECT_RETRY_S after a failed attempt instead of holding up
+    the runner's other connections for a full timeout each cycle; such a connection can never
+    send orders."""
+
+    DIRECT_RETRY_S = 60.0
 
     def __init__(self, module):
         self._module = module
         self._local = threading.local()
+        self._use_route = False         # the way that last worked, for connections with a route
+        self._direct_failed_at = None
 
     def _session(self):
         s = getattr(self._local, "session", None)
@@ -66,10 +79,74 @@ class _KeepAliveRequests:
             self._local.session = s
         return s
 
+    def _never_connected(self, exc) -> bool:
+        errors = self._module.exceptions
+        if isinstance(exc, (errors.ConnectTimeout, errors.ProxyError)):
+            return True
+        from urllib3.exceptions import NewConnectionError
+        reason = getattr(exc.args[0], "reason", None) if exc.args else None
+        return isinstance(exc, errors.ConnectionError) and isinstance(reason, NewConnectionError)
+
+    def _send_routed(self, method, url, endpoint, kwargs):
+        """Through the assigned server. Its address holds a password, and requests puts the
+        address in some of its errors, so the error raised keeps the type and drops the text."""
+        try:
+            return self._send(method, url, proxies={"http": endpoint, "https": endpoint}, **kwargs)
+        except self._module.exceptions.RequestException as e:
+            error = self._plain(e, "Angel did not answer through the order server")
+        raise error
+
+    def _plain(self, exc, text):
+        errors = self._module.exceptions
+        known = type(exc).__module__ == "requests.exceptions"
+        error = (type(exc) if known else errors.ConnectionError)(text)
+        error.never_connected = self._never_connected(exc)
+        return error
+
     def request(self, method, url, **kwargs):
+        route = kwargs.pop("proxies", None)
+        endpoint = getattr(route, "endpoint", None)
+        if not endpoint:
+            if route:
+                kwargs["proxies"] = route
+            failed = self._direct_failed_at
+            if failed is not None and time.monotonic() - failed < self.DIRECT_RETRY_S:
+                raise self._module.exceptions.ConnectTimeout("Angel could not be reached directly moments ago")
+            return self._send_direct(method, url, kwargs)
+        first_routed = self._use_route
+        for routed in (first_routed, not first_routed):
+            try:
+                answer = (self._send_routed(method, url, endpoint, kwargs) if routed
+                          else self._send_direct(method, url, kwargs))
+            except self._module.exceptions.RequestException as e:
+                if routed != first_routed or not e.never_connected:
+                    raise
+                continue
+            if routed != first_routed:
+                self._use_route = routed
+                log.warning("Angel reads now go %s", "through the Mumbai order server (direct connection failed)"
+                            if routed else "direct (the order server could not be reached)")
+            return answer
+
+    def _send_direct(self, method, url, kwargs):
+        try:
+            answer = self._send(method, url, **kwargs)
+        except self._module.exceptions.RequestException as e:
+            # the SDK puts a read's parameters, session token included, in the address
+            error = self._plain(e, re.sub(r"\?\S*", "", str(e)))
+            if error.never_connected:
+                self._direct_failed_at = time.monotonic()
+        else:
+            self._direct_failed_at = None
+            return answer
+        raise error
+
+    def _send(self, method, url, **kwargs):
         try:
             return self._session().request(method, url, **kwargs)
-        except self._module.exceptions.ConnectionError:
+        except self._module.exceptions.ConnectionError as e:
+            if self._never_connected(e):
+                raise
             if str(method).upper() != "GET" or "order/v1/" in str(url).lower():
                 raise
             self._local.session = None              # drop the pool with the dead connection
@@ -82,8 +159,32 @@ class _KeepAliveRequests:
         return getattr(self._module, name)
 
 
+class _ReadRoute(dict):
+    """Handed to the SDK as its `proxies`, so each call reaches the shim above with its own
+    connection's order server. Empty as a dict, and prints as one."""
+
+    def __init__(self, endpoint):
+        super().__init__()
+        self.endpoint = endpoint
+
+
+class _HideRequestDetails(logging.Filter):
+    """On any failed call the SDK logs the whole request: for a login that is the client code,
+    PIN, one-time code and API key, in the task log and in the SDK's own log file. Keep the
+    route and the reason, drop the headers and the request."""
+
+    _DETAILS = re.compile(r"Headers:.*?(?=Response:|$)", re.S)
+
+    def filter(self, record):
+        record.msg, record.args = self._DETAILS.sub("[request hidden] ", record.getMessage()), ()
+        return True
+
+
 def _install_sdk_keep_alive() -> None:
     import SmartApi.smartConnect as sdk
+    sdk_log = getattr(sdk, "logger", None)
+    if sdk_log is not None and not any(isinstance(f, _HideRequestDetails) for f in sdk_log.filters):
+        sdk_log.addFilter(_HideRequestDetails())
     if not isinstance(sdk.requests, _KeepAliveRequests):
         sdk.requests = _KeepAliveRequests(sdk.requests)
 
@@ -251,7 +352,8 @@ class AngelAdapter(BrokerAdapter):
     def connect(self) -> None:
         """generateSession(client_code, pin, totp) from decrypted creds.
 
-        Login is a DATA/auth call — it goes out DIRECT (not via the static IP).
+        Login is a DATA/auth call: it goes out direct while Angel answers directly, else through
+        the connection's assigned order server (see _KeepAliveRequests).
         Order mutations use the separate assigned order transport."""
         from SmartApi import SmartConnect  # SDK import isolated to this pkg
         import pyotp                        # TOTP for Angel login
@@ -259,6 +361,9 @@ class AngelAdapter(BrokerAdapter):
         self._health_ok_at = None           # a new session is checked afresh
         _install_sdk_keep_alive()
         self._smart = SmartConnect(api_key=self._creds["api_key"])
+        endpoint = self._read_endpoint()
+        if endpoint:
+            self._smart.proxies = _ReadRoute(endpoint)
         totp = pyotp.TOTP(self._creds["totp_secret"]).now()
         session = self._smart.generateSession(
             self._creds["client_code"],
@@ -272,6 +377,14 @@ class AngelAdapter(BrokerAdapter):
         ):
             self._smart = None
             raise RuntimeError("Angel session login failed")
+
+    def _read_endpoint(self) -> str | None:
+        from live import control_plane as cp
+        try:
+            return cp.read_endpoint(self.user_id, self.conn_id)
+        except Exception as e:
+            log.warning("Angel read route lookup failed: %s", type(e).__name__)
+            return None
 
     def is_connected(self) -> bool:
         if self._smart is None:

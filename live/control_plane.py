@@ -385,6 +385,18 @@ def order_endpoint(user_id, conn_id):
         return endpoint, broker
 
 
+def read_endpoint(user_id, conn_id):
+    """The connection's verified order server, for reads when the broker cannot be reached
+    directly; None when it has none. Needs no arming and spends no route budget: it cannot
+    send an order (order_transport.send_order still goes through reserve())."""
+    with contextlib.closing(get_live_conn()) as c:
+        try:
+            r = resolve_route(c, user_id, conn_id)
+        except ControlError:
+            return None
+        return validate_endpoint(svc._fernet().decrypt(r["endpoint_enc"]).decode())
+
+
 def reserve(user_id, conn_id, operation, intent_key, *, broker=None, identity=None):
     if operation not in ("entry", "exit", "modify", "cancel") or not intent_key:
         raise ControlError("Valid order operation and intent key required")
