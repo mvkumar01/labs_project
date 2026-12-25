@@ -417,6 +417,20 @@ class AngelAdapter(BrokerAdapter):
         return all(str(row.get("orderstatus") or row.get("status") or "").strip().lower() in terminal
                    for row in orders.get("data") or [])
 
+    def account_snapshot(self) -> tuple[list, list]:
+        """(position rows, order rows) of the whole account, fresh. Raises unless both reads are good: an unreadable
+        book must never look like a flat account (live/hand_close.py)."""
+        books = []
+        for read in (self._smart.position, self._smart.orderBook):
+            response = self._with_backoff(read, _is_transient_read)
+            if not isinstance(response, dict) or response.get("status") is not True:
+                raise RuntimeError("Angel account read failed")
+            rows = response.get("data")
+            if rows is not None and not isinstance(rows, list):
+                raise RuntimeError("Invalid Angel account response")
+            books.append(rows or [])
+        return books[0], books[1]
+
     def _ensure_instrument_master(self) -> list:
         age = _instrument_file_age_days()
         if age is None or age < 0 or age > INSTRUMENT_MAX_AGE_DAYS:

@@ -328,7 +328,15 @@ def evaluate_all(adapter, user_id: str, conn_id: str, conn=None) -> list:
         gate_static_order_proxy(user_id, conn_id, conn),
         gate_runner_decision_abi(user_id, conn_id, conn),
         gate_transport_clear(user_id, conn_id, conn),
+        gate_hand_close_clear(user_id, conn_id, conn),
     ]
+
+
+def gate_hand_close_clear(user_id, conn_id, conn=None) -> GateResult:
+    """No entry on the day this strategy's position was closed by hand, until 'Trade again today' (live/hand_close.py)."""
+    from live import hand_close
+    paused = hand_close.paused(user_id, conn_id, conn)
+    return GateResult("hand_close_clear", not paused, "Closed by hand today: no new entry until resumed" if paused else "clear")
 
 
 def gate_transport_clear(user_id, conn_id, conn=None):

@@ -35,7 +35,9 @@ from live import crudem_runner as cr
 from live import live_executor as ex
 from live import live_service as svc
 from live import strategy_slots as slots
+from live import hand_close
 from live.brokers.crudem_angel import STOP_LIMIT_PTS, CrudemAngelAdapter
+from live.configuration_reconcile import TransactionConnection
 from live.engine import crudem_combo_engine as eng
 from live.notify import notify_telegram
 from storage.live_db import get_live_conn
@@ -171,6 +173,84 @@ def book_exit(conn, user: str, cid: str, s: dict, filled: int, avg: float, reaso
     p["qty"] -= filled
     if not p["qty"]:
         s["position"] = None
+
+
+def clear_hand_close(conn, user: str, cid: str, s: dict, found, now: datetime) -> None:
+    """The position was closed outside the bot: book it when the price is known, else keep it for a person to price."""
+    p = s["position"]
+    version = p.get("strategy_version", contract.VERSION)
+    record = dict(symbol=p["symbol"], side=LABEL[p["side"]], entry_price=p["entry"], entry_time=p["entry_time"],
+                  strategy=version, rule=p["rule"], seen_at=p.get("differs_since"), qty=p["qty"], position=dict(p))
+    if found.price is None:
+        s["position"] = None
+    else:
+        book_exit(conn, user, cid, s, found.qty, found.price, hand_close.REASON, clock(found.when))
+    c = TransactionConnection(conn)
+    hand_close.note_closed(c, user, cid, found, record, now)
+    svc.set_config(user, cid, "reconcile_blocked", "0", c)
+    svc.set_config(user, cid, "reconcile_message", "", c)
+    save(conn, user, cid, s)
+    conn.commit()
+    hand_close.say_once(cid, hand_close.told(found, "CRUDEOILM", record["symbol"]))
+
+
+def record_hand_exit(conn, user: str, cid: str, item: dict, price: float, at: datetime) -> None:
+    """Book a cleared position at the price a person gave (hand_close.give_price commits)."""
+    side = 1 if item["side"] == "LONG" else -1
+    at = at.astimezone(IST).replace(tzinfo=None)
+    p = dict(symbol=item["symbol"], side=side, qty=int(item["qty"]), entry=float(item["entry_price"]), dry=False,
+             entry_time=item["entry_time"], trade_date=at.date().isoformat(), rule=item.get("rule"),
+             strategy_version=item.get("strategy") or contract.VERSION)
+    book_exit(conn, user, cid, {"position": p}, p["qty"], price, hand_close.REASON, at)
+
+
+def broker_contract(adapter, symbol: str) -> str:
+    """The broker's own name of a contract, as its order and position books show it."""
+    return adapter.broker_symbol(symbol) if hasattr(adapter, "broker_symbol") else symbol
+
+
+def hand_closed(conn, user: str, cid: str, s: dict, adapter, now: datetime, actual, *, may_cancel: bool) -> bool:
+    """The broker's position differs from the book. True once a close by hand has been booked. The bot's own resting
+    stop is cancelled first: left alone it would open a new position when it triggers."""
+    p = s["position"]
+    if not hasattr(adapter, "account_snapshot"):
+        return False
+    stop, today = p.get("stop_order"), p["trade_date"] == now.date().isoformat()
+    try:
+        name = broker_contract(adapter, p["symbol"])
+    except Exception as e:
+        if actual.qty or today:
+            if hand_close.due(cid, 300, "contract"):
+                log.warning("contract %s not found at the broker: %s | conn=%s", p["symbol"], type(e).__name__, cid)
+            return False
+        name = p["symbol"]                                  # expired: gone from the lists, and the account holds no crude
+    found = hand_close.check(user, cid, adapter, symbol=p["symbol"], side=p["side"], held=p["qty"], contract=name,
+                             entry_time=p["entry_time"], now=now, own_stop=stop["id"] if stop and may_cancel and today else None,
+                             conn=conn)
+    if found is None:
+        return False
+    if found.kind != "closed" or found.left:
+        # Part of the position gone is left to a person: the resting stop is for more than is held.
+        svc.set_config_if_changed(user, cid, hand_close.NOTE_KEY, (
+            f"{found.left} of {p['qty']} left after a close by hand; close the rest and cancel the bot's stop in the "
+            "broker's app" if found.left else found.detail) + ".", conn)
+        return False
+    in_session = now.weekday() < 5 and cr.SESSION_OPEN <= now.time() < cr.SESSION_END
+    if found.price is None and not in_session:
+        return False        # crude can be carried overnight and the broker's book may be empty between sessions
+    if stop and not today and stop_alive(p):
+        stop["state"] = "dead"      # a DAY order of an earlier day; check() saw nothing working on the contract
+    if stop_alive(p):
+        read_stop(conn, adapter, p)
+        if stop_alive(p):
+            kill_stop(conn, cid, p, adapter, now)
+        save(conn, user, cid, s)
+        conn.commit()
+        return False                                        # booked once the stop is seen dead
+    if (stop or {}).get("state") == "filled":
+        return False                                        # reconcile() books the stop's own fill first
+    clear_hand_close(conn, user, cid, s, found, now)
+    return True
 
 
 def book_entry(conn, user: str, cid: str, s: dict, intent: dict, filled: int, avg: float, now: datetime) -> None:
@@ -344,7 +424,8 @@ def reconcile(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> boo
     actual = adapter.get_position()
     held = None if actual.symbol not in (None, p["symbol"]) else actual.qty
     if held == p["side"] * p["qty"]:
-        p.pop("differs_since", None)
+        if p.pop("differs_since", None):
+            svc.set_config_if_changed(user, cid, hand_close.NOTE_KEY, "", conn)
         return True
     if p.get("stop_order"):
         _, filled, avg = read_stop(conn, adapter, p)
@@ -355,6 +436,9 @@ def reconcile(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> boo
             save(conn, user, cid, s)
             conn.commit()
             if s["position"] is None:
+                if held:
+                    alert(f"the resting stop filled and the broker now shows {held} {actual.symbol}, which the bot does "
+                          "not manage. Close it by hand now.")
                 return False
             p = s["position"]
             if held == p["side"] * p["qty"]:
@@ -362,6 +446,8 @@ def reconcile(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> boo
     since = p.setdefault("differs_since", stamp(now))
     save(conn, user, cid, s)
     conn.commit()
+    if hand_closed(conn, user, cid, s, adapter, now, actual, may_cancel=True):
+        return False
     if (now - clock(since)).total_seconds() > POSITION_GRACE_S:
         guard = "" if stop_alive(p) else " NO STOP IS RESTING AT THE BROKER."
         block(conn, user, cid, s, f"CRUDEOILM broker position {actual.symbol} {actual.qty} differs from the bot's "
@@ -479,6 +565,8 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
         return
     if svc.get_config(user, cid, "reconcile_blocked", conn) == "1":
         return
+    if not dry and hand_close.paused(user, cid, conn, today=now.date().isoformat()):
+        return
     if not dry and not ex.all_passed([ex.gate_daily_loss_ok(adapter, user, cid, conn),
                                       ex.gate_kill_switch_clear(user, cid, conn)]):
         return
@@ -538,12 +626,18 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
     settle(conn, user, cid, s, adapter, now)
 
 
+def left_open(user: str, cid: str) -> bool:
+    """A real position still on the books of a disarmed strategy, looked at every few seconds at most."""
+    st = svc.get_trade_state(user, cid)
+    return st.get("position") == "OPEN" and not int(st.get("virtual") or 0) and hand_close.due(cid, 5, "disarmed")
+
+
 def process(user: str, cid: str, *, adapters: dict, now=None, series=None) -> None:
     live_clock = now is None
     now = now or now_ist()
     now = pd.Timestamp(now).tz_localize(None).to_pydatetime()
     mode = ex.get_mode(user, cid)
-    if mode == ex.Mode.DISARMED:
+    if mode == ex.Mode.DISARMED and not left_open(user, cid):
         return
     row = svc.get_connection(user, cid)
     if row.get("broker") != "angel":
@@ -565,6 +659,12 @@ def process(user: str, cid: str, *, adapters: dict, now=None, series=None) -> No
     try:
         ensure_schema(conn)
         s = load(conn, user, cid)
+        if mode == ex.Mode.DISARMED:            # only a close by hand is recorded; nothing is sent or cancelled
+            p = s.get("position")
+            actual = adapter.get_position()
+            if p and not p["dry"] and not s.get("pending") and (actual.symbol, actual.qty) != (p["symbol"], p["side"] * p["qty"]):
+                hand_closed(conn, user, cid, s, adapter, now, actual, may_cancel=False)
+            return
         dry = mode == ex.Mode.DRY_RUN
         owned = s.get("pending") or s.get("position")
         if owned and bool(owned["dry"]) != dry:     # persisted mode wins for an owned trade; never simulate a real exit

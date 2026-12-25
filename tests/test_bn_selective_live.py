@@ -12,7 +12,7 @@ import pytest
 from labs.engine import bn_alpha_tracker as core
 from labs.engine import bn_selective_tracker as book
 from live import bn_selective_runner as r
-from live import live_executor as ex, live_runner as lr, live_service as svc
+from live import hand_close, live_executor as ex, live_runner as lr, live_service as svc
 from live import strategy_slots as slots
 from live.brokers.angel import AngelAdapter
 from live.brokers.base import OrderResult, Position
@@ -265,7 +265,7 @@ def live(monkeypatch, tmp_path, store):
         monkeypatch.setattr(ex, gate, lambda *a, **k: ex.GateResult("t", True, ""))
     monkeypatch.setattr(ex, "_refresh_order_result", lambda adapter, result, **k: result)
     told, world = [], {"index": 59490.0, "ltp": 800.0}
-    for mod in (r, lr):
+    for mod in (hand_close, r, lr):
         monkeypatch.setattr(mod, "notify_telegram", lambda text, *a, **k: told.append(text))
     monkeypatch.setattr(r, "index_price", lambda: world["index"])
     monkeypatch.setattr(lr, "get_kite_ltp", lambda s: world["ltp"] if s == KITE else None)
@@ -412,7 +412,7 @@ def test_a_broker_position_that_differs_blocks_orders_and_says_so_once(live):
     live["world"]["index"] = 59000.0
     live["at"]("09:22:00")
     live["at"]("09:22:05")
-    assert len(live["b"].orders) == 1 and sum("the broker shows" in t for t in live["told"]) == 1
+    assert len(live["b"].orders) == 1 and sum("position differs" in t for t in live["told"]) == 1
 
 
 def test_someone_elses_bank_nifty_position_blocks_the_entry(live):

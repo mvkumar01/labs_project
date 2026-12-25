@@ -12,6 +12,7 @@ from math import isfinite
 
 from live import live_executor as ex, live_service as svc
 from live import strategy_slots as slots
+from live import hand_close
 from live.engine import nifty_omega as omega
 
 
@@ -77,6 +78,7 @@ def execute(user_id, conn_id, adapter, now, dry_run):
     if opened and bool(state.get('virtual')) != dry_run:
         return
     if opened and runner._ist_date_of(state.get('entry_time')) != day:
+        hand_close.settle_stale(user_id, conn_id, adapter, state, now, dry_run)
         return
 
     if not dry_run:
@@ -87,6 +89,14 @@ def execute(user_id, conn_id, adapter, now, dry_run):
             else:
                 record = json.loads(pending)
                 if record['day'] != day:
+                    # An intraday order from an earlier day is dead; its record must not keep the strategy idle.
+                    if not position.qty:
+                        runner.log.warning('Omega entry order %s from %s never settled: dropped conn=%s',
+                                           record.get('order_id'), record['day'], conn_id)
+                        svc.set_config(user_id, conn_id, 'omega_pending_entry', '')
+                    elif hand_close.due(conn_id, 300, 'omega_pending'):
+                        runner.log.warning('Omega entry order %s from %s unsettled and the broker holds %s conn=%s',
+                                           record.get('order_id'), record['day'], position.qty, conn_id)
                     return
                 broker_order = adapter.get_order_status(record['order_id']) or {}
                 status, filled, price = ex._order_fields(broker_order)
@@ -129,8 +139,11 @@ def execute(user_id, conn_id, adapter, now, dry_run):
                     book_exit(working['filled_qty'], working['avg'], 'omega_exit_reconciled')
                     return
             if position.symbol != symbol or int(position.qty) != held:
-                # A mismatch can be an unrecorded broker fill. Avoid a new order.
-                runner.log.warning('Omega position needs reconciliation conn=%s', conn_id)
+                # A close by hand in the broker's app, or an unrecorded broker fill. No order either way.
+                if hand_close.due(conn_id, 60, 'omega_mismatch'):
+                    runner.log.warning('Omega position needs reconciliation conn=%s', conn_id)
+                if hand_close.settle(user_id, conn_id, adapter, state, now) == 'closed':
+                    svc.set_config(user_id, conn_id, 'omega_reentry', '')
                 return
         quantity, reason, price, closing = 0, '', None, None
         side = 1 if state['side'] == 'CALL' else -1
@@ -191,6 +204,8 @@ def execute(user_id, conn_id, adapter, now, dry_run):
         # Omega's first signal often comes at 09:20-09:21, before anyone re-arms by hand.
         return
     if (not dry_run and position.qty) or svc.get_config_int(user_id, conn_id, 'reconcile_blocked'):
+        return
+    if not dry_run and hand_close.paused(user_id, conn_id, today=day):
         return
     if svc.get_lots(user_id, conn_id) != 2 or not runner.check_daily_loss(user_id, conn_id, dry_run=dry_run):
         return

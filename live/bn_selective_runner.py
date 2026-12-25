@@ -22,6 +22,7 @@ from labs.engine import bn_alpha_tracker as core
 from labs.engine.bn_alpha_tracker import BnAlphaInputError
 from live import live_executor as ex, live_service as svc
 from live import strategy_slots as slots
+from live import hand_close
 from live.engine import bn_selective as bn
 from live.notify import notify_telegram
 
@@ -128,7 +129,7 @@ def execute(user_id, conn_id, adapter, now, dry_run):
             svc.reset_trade_state(user_id, conn_id)
         return
     if opened and runner._ist_date_of(state.get("entry_time")) != day:
-        _stale(user_id, conn_id, adapter, state, dry_run, memo)
+        hand_close.settle_stale(user_id, conn_id, adapter, state, now, dry_run)
         return
     rec = load_day(user_id, conn_id, day, dry_run)
     if not dry_run and not opened and rec.get("sent") and not rec.get("filled") and not rec.get("missed"):
@@ -140,17 +141,6 @@ def execute(user_id, conn_id, adapter, now, dry_run):
         _manage(user_id, conn_id, adapter, now, dry_run, state, rec, memo)
     else:
         _enter(user_id, conn_id, adapter, now, dry_run, state, rec, memo)
-
-
-def _stale(user_id, conn_id, adapter, state, dry_run, memo) -> None:
-    """An OPEN row from an earlier day: intraday positions are squared off by the broker."""
-    if not dry_run and int(adapter.get_position().qty or 0) != 0:
-        if not memo.get("stale_alert"):
-            memo["stale_alert"] = True
-            notify_telegram(f"⚠️ {NAME}: a position from an earlier day ({state.get('symbol')}) is still open at the "
-                            "broker. Close it by hand; the strategy will not trade until it is gone.")
-        return
-    svc.reset_trade_state(user_id, conn_id)
 
 
 # ── entry ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -334,8 +324,7 @@ def _manage(user_id, conn_id, adapter, now, dry_run, state, rec, memo) -> None:
                 memo["position_alert"] = True
                 log.warning("%s position differs: holding %s/%s, broker %s/%s | conn=%s", NAME, symbol, held,
                             pos.symbol, pos.qty, conn_id)
-                notify_telegram(f"⚠️ {NAME}: the broker shows {pos.symbol} {pos.qty}, the bot holds {symbol} {held}. "
-                                "No order will be sent until they agree.")
+            hand_close.settle(user_id, conn_id, adapter, state, now)     # books a close by hand, or alerts
             return
         memo.pop("position_alert", None)
 

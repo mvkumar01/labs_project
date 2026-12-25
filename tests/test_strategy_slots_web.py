@@ -210,3 +210,25 @@ def test_single_arm_still_works(client, monkeypatch):
     _pass_live_checks(monkeypatch)
     assert client.post("/live/arm_dry_run", headers=H).json["mode"] == "DRY_RUN"
     assert client.post("/live/arm", headers=H).json["mode"] == "LIVE_ARMED"
+
+
+def test_hand_close_notes_resume_and_exit_price(client):
+    from live import hand_close as hc
+    _open(BASE)
+    s = client.get("/live/status").json["slots"][0]["hand_close"]
+    assert "2026-12-08" in s["note"] and not s["paused"]
+    svc.reset_trade_state(USER, BASE)
+    svc.set_config(USER, BASE, hc.PAUSE_KEY, svc.today_ist_iso())
+    svc.set_config(USER, BASE, hc.UNPRICED_KEY, '[{"id":"a1","symbol":"NIFTY15DEC2625850CE","side":"CALL","qty":65,'
+                   '"entry_price":300.0,"entry_time":"2026-01-06T04:16:29+00:00","strategy":"nifty_omega"}]')
+    s = client.get("/live/status").json["slots"][0]["hand_close"]
+    assert s["paused"] and s["unpriced"][0]["id"] == "a1"
+    assert client.post("/live/slots/trade_again", json={"slot": BASE}).status_code in (400, 403)      # needs the token
+    assert client.post("/live/slots/trade_again", json={"slot": BASE}, headers=H).json["ok"]
+    assert client.post("/live/slots/exit_price", json={"slot": BASE, "id": "a1", "price": "x", "when": "2026-01-06T12:00"},
+                       headers=H).status_code == 409
+    assert client.post("/live/slots/exit_price", json={"slot": BASE, "id": "a1", "price": "310", "when": "2026-01-06T12:00"},
+                       headers=H).json["ok"]
+    s = client.get("/live/status").json["slots"][0]["hand_close"]
+    assert s == {"note": "", "paused": False, "unpriced": []}
+    assert client.post("/live/slots/trade_again", json={"slot": "other:angel"}, headers=H).status_code == 409

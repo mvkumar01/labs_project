@@ -39,6 +39,7 @@ from live.brokers import order_transport as ot
 from live import live_runner as lr
 from live import live_service as svc
 from live import strategy_slots as slots
+from live import hand_close
 from live import proposer_sizing as sizing
 from live.engine import entry_blocks as eb
 from live.engine import vix_gate as vg
@@ -1131,7 +1132,9 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
         if is_open and not int(st.get("virtual") or 0):
             adapter = _adapter(user_id, conn_id, ctx["adapters"], adapter_factory)
             try:
-                if adapter is not None and int(adapter.get_position().qty or 0) == 0:
+                if adapter is not None and hasattr(adapter, "account_snapshot"):
+                    hand_close.settle_if_differs(user_id, conn_id, adapter, st, now)     # books a close by hand
+                elif adapter is not None and int(adapter.get_position().qty or 0) == 0:
                     svc.reset_trade_state(user_id, conn_id)
                     log.warning("disarmed manual-exit reconcile cleared DB state conn=%s", conn_id)
             except Exception as e:
@@ -1163,6 +1166,10 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
         log.warning("LIVE mode clearing leftover DRY position conn=%s", conn_id)
         svc.reset_trade_state(user_id, conn_id)
         st, is_open = svc.get_trade_state(user_id, conn_id), False
+    if is_open and not dry_run and hand_close.is_stale(st, now):
+        # From an earlier day: intraday positions do not carry over, and its orders have left the day's order book.
+        hand_close.settle_stale(user_id, conn_id, adapter, st, now, False)
+        return False
     key = (conn_id, mode.value)
     if key not in ctx["reconciled"]:
         if dry_run:
@@ -1268,6 +1275,8 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                 svc.save_trade_state(user_id, conn_id, st)
             # the exit decision stands: re-send it now at the current bid
             forced_exit = pe.Signal("EXIT", st.get("side"), w.get("reason") or "exit")
+    if is_open and not dry_run and hand_close.watch(user_id, conn_id, adapter, st, now):
+        return svc.get_trade_state(user_id, conn_id).get("position") == "OPEN"     # next cycle works on the new record
     if is_open and forced_exit is None and slots.manual_exit_requested(user_id, conn_id, st):
         # Exit pressed on the status page: close this strategy's own position now (live/strategy_slots.py).
         log.warning("manual exit requested | conn=%s %s", conn_id, st.get("symbol"))
@@ -1355,10 +1364,13 @@ def process_connection(user_id: str, conn_id: str, *, ctx: dict, feed: Predictor
                                    qty=int(st.get("qty") or 0), reason=sig.reason, dry_run=dry_run)
             svc.reset_trade_state(user_id, conn_id)
             return False
+        if result.status in ("NO_LONG_POSITION", "EXIT_QTY_EXCEEDS_POSITION"):
+            hand_close.look_now(conn_id)
         return True
 
     if (sig.action == "ENTER" and not is_open and not blocked and spot
-            and now.time() < ENTRY_CUTOFF and lr.check_daily_loss(user_id, conn_id)):
+            and now.time() < ENTRY_CUTOFF and lr.check_daily_loss(user_id, conn_id)
+            and (dry_run or not hand_close.paused(user_id, conn_id, today=trade_date))):
         if oi_signal is not None:
             chain = option_chain(now.date(), profile, next_expiry=True)
             symbol, strike, typ = oi.atm_symbol(chain, sig.side, oi_signal["entry_spot"], oi_book)

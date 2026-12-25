@@ -47,7 +47,58 @@
     });
   }
 
+  // A position closed by hand in the broker's app (live/hand_close.py): what is unclear, the day's pause, and the
+  // exit price the bot could not read. Redrawn only when it changes, so a half-typed price is not wiped.
+  var handCloseShown = "";
+  function istInput(iso) {
+    var d = iso ? new Date(iso) : null;
+    return d && !isNaN(d) ? new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 16) : "";
+  }
+  function renderHandClose(list) {
+    var box = document.getElementById("hand-close");
+    if (!box) return;
+    var key = JSON.stringify(list.map(function (x) { return [x.id, x.display, x.hand_close]; }));
+    if (key === handCloseShown) return;
+    handCloseShown = key;
+    box.innerHTML = "";
+    list.forEach(function (x) {
+      var h = x.hand_close || {}, name = x.display || x.strategy;
+      function line(text) {
+        var row = document.createElement("div");
+        row.className = "btn-row reconcile-warning"; row.style.marginTop = "8px";
+        var span = document.createElement("span"); span.textContent = text; row.appendChild(span);
+        box.appendChild(row);
+        return row;
+      }
+      if (h.note) line(name + ": " + h.note);
+      if (h.paused) {
+        line(name + ": you closed its position by hand today, so it takes no new entry today.")
+          .appendChild(slotButton("Trade again today", "btn-warn", function () {
+            slotAction("/live/slots/trade_again", x.id, "Let " + name + " take new entries again today?");
+          }));
+      }
+      (h.unpriced || []).forEach(function (u) {
+        var row = line(name + ": " + u.symbol + " × " + u.qty + ", entry " + u.entry_price + " on " + istInput(u.entry_time).replace("T", " ") +
+                       ", was closed outside the bot. Enter the exit price from your broker's records:");
+        var price = document.createElement("input"), when = document.createElement("input"), msg = document.createElement("span");
+        price.type = "number"; price.min = "0"; price.step = "0.05"; price.placeholder = "exit price"; price.style.width = "110px";
+        price.setAttribute("aria-label", "Exit price of " + u.symbol);
+        when.type = "datetime-local"; when.value = istInput(u.seen_at);
+        when.setAttribute("aria-label", "Exit time of " + u.symbol);
+        row.appendChild(price); row.appendChild(when);
+        row.appendChild(slotButton("Save", "btn-primary", function () {
+          postJson("/live/slots/exit_price", { slot: x.id, id: u.id, price: price.value, when: when.value }).then(function (res) {
+            if (!res.ok) { msg.textContent = (res.body && res.body.error) || "Not saved"; return; }
+            refreshStatus();
+          });
+        }));
+        row.appendChild(msg);
+      });
+    });
+  }
+
   function renderSlots(s) {
+    if (s.slots) renderHandClose(s.slots);
     var body = document.getElementById("slots-body");
     if (!body || !s.slots || slotsEditing) return;
     var acct = s.account || {};

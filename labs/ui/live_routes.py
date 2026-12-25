@@ -38,6 +38,7 @@ from live import live_executor as ex
 from live import control_plane as cp
 from live import proposer_sizing as sizing
 from live import strategy_slots as slots
+from live import hand_close
 from live.engine import proposer_engine as pe
 from live.auth_gate import (
     current_user_id, login_throttled, record_attempt, issue_csrf, csrf_protect,
@@ -1114,6 +1115,13 @@ def _slot_displays(user_id: str, account: str) -> dict:
     return out
 
 
+def _hand_close_status(user_id: str, conn_id: str, state: dict) -> dict:
+    out = hand_close.status(user_id, conn_id, state)
+    if not out["note"] and svc.get_config_int(user_id, conn_id, "reconcile_blocked") == 1:
+        out["note"] = svc.get_config(user_id, conn_id, "reconcile_message") or "Blocked until the broker and the bot agree."
+    return out
+
+
 def _slots_status(user_id: str, account: str, selected: str) -> list:
     out = []
     shown = _slot_displays(user_id, account)
@@ -1134,6 +1142,7 @@ def _slots_status(user_id: str, account: str, selected: str) -> list:
             "today_pnl_live": float(pnl.get("realized_pnl") or 0), "today_pnl_dry": float(pnl.get("realized_pnl_dry") or 0),
             "can_exit": is_open and slots.manual_exit_supported(user_id, sid),
             "exit_pending": is_open and slots.manual_exit_requested(user_id, sid, st),
+            "hand_close": _hand_close_status(user_id, sid, st),
         })
     return out
 
@@ -1319,6 +1328,34 @@ def slot_exit():
     except slots.SlotError as exc:
         return _slot_error(str(exc))
     return jsonify({"ok": True, "symbol": symbol})
+
+
+@live_bp.route("/slots/trade_again", methods=["POST"])
+@csrf_protect
+def slot_trade_again():
+    """Allow new entries again on a day this strategy's position was closed by hand (live/hand_close.py)."""
+    user_id, broker, account, _ = _current_slot()
+    sid = _slot_arg(user_id, account) if account else None
+    if not sid:
+        return _slot_error("Unknown strategy")
+    hand_close.resume(user_id, sid)
+    return jsonify({"ok": True})
+
+
+@live_bp.route("/slots/exit_price", methods=["POST"])
+@csrf_protect
+def slot_exit_price():
+    """The exit price of a position closed by hand on an earlier day, read by the person from the broker's records."""
+    user_id, broker, account, _ = _current_slot()
+    sid = _slot_arg(user_id, account) if account else None
+    if not sid:
+        return _slot_error("Unknown strategy")
+    body = request.get_json(silent=True) or {}
+    try:
+        hand_close.give_price(user_id, sid, str(body.get("id") or ""), body.get("price"), body.get("when"))
+    except slots.SlotError as exc:
+        return _slot_error(str(exc))
+    return jsonify({"ok": True})
 
 
 @live_bp.route("/slots/exit_all", methods=["POST"])

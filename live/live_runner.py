@@ -1346,6 +1346,21 @@ def _ensure_account_adapter(user_id: str, conn_id: str, *, adapters: dict, adapt
     return adapter
 
 
+OWN_BOOK_STRATEGIES = ("nifty_omega", "bn_selective")
+
+
+def _settle_out_of_hours(user_id, conn_id, *, adapters, adapter_factory=None) -> None:
+    """A record left OPEN outside the session, or while the strategy is killed: settle a close by hand now, at the
+    latest before the next open. Read only at the broker, once a minute, and only while a record is open."""
+    from live import hand_close
+    st = svc.get_trade_state(user_id, conn_id)
+    if st.get("position") != "OPEN" or int(st.get("virtual") or 0) or not hand_close.due(conn_id, 60, "out_of_hours"):
+        return
+    adapter = _strategy_adapter(user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
+    if adapter is not None:
+        hand_close.settle_if_differs(user_id, conn_id, adapter, st, _now_ist())
+
+
 # ══════════════════════════════════════════════════════════════════════════
 def process_connection(user_id: str, conn_id: str, *, adapters: dict,
                        reconciled: set, task_id: str, signal_engines: dict,
@@ -1380,7 +1395,10 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
                 user_id, conn_id, adapters=adapters,
                 adapter_factory=adapter_factory,
             )
-            if adapter is not None:
+            if adapter is not None and hasattr(adapter, "account_snapshot"):
+                from live import hand_close
+                hand_close.settle_if_differs(user_id, conn_id, adapter, st, _now_ist())     # books a close by hand
+            elif adapter is not None:
                 try:
                     pos = adapter.get_position()
                 except Exception as exc:
@@ -1403,6 +1421,8 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
         return  # idle for this conn — evaluate nothing, place nothing
 
     if not market_session_available(_now_ist()):
+        if mode == ex.Mode.LIVE_ARMED and svc.get_config(user_id, conn_id, "strategy_version") in OWN_BOOK_STRATEGIES:
+            _settle_out_of_hours(user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
         return
 
     dry_run = mode == ex.Mode.DRY_RUN
@@ -1417,11 +1437,15 @@ def process_connection(user_id: str, conn_id: str, *, adapters: dict,
         from live.nifty_omega_runner import execute
         if not is_killed(user_id, conn_id):
             execute(user_id, conn_id, adapter, _now_ist(), dry_run)
+        elif not dry_run:
+            _settle_out_of_hours(user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
         return
     if svc.get_config(user_id, conn_id, "strategy_version") == "bn_selective":
         from live.bn_selective_runner import execute
         if not is_killed(user_id, conn_id):
             execute(user_id, conn_id, adapter, _now_ist(), dry_run)
+        elif not dry_run:
+            _settle_out_of_hours(user_id, conn_id, adapters=adapters, adapter_factory=adapter_factory)
         return
 
     # A DRY_RUN position is local simulation state only. Clear it before LIVE
