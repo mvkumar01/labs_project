@@ -23,13 +23,15 @@ if __name__ == "__main__":
     from labs.engine.theta_straddle_tracker import run_day as run_theta_straddle_day
     from labs.engine.theta_iron_fly_tracker import run_day as run_theta_iron_fly_day
     from labs.services.paper_trade_alerts import emit_paper_trade_alerts
+    from labs.services.live_archive import STOPPED_BOOKS
     arg = sys.argv[1] if len(sys.argv) > 1 else None
     results = {
         "nifty": run_nifty_day(arg),
         "alpha_v211b": run_v211b_day(arg),
         "alpha_v212": run_v212_day(arg),
-        "sensex_alpha_inverted": run_sensex_inverted_day(arg),
     }
+    if "sensex_alpha_inverted" not in STOPPED_BOOKS:
+        results["sensex_alpha_inverted"] = run_sensex_inverted_day(arg)
     # Alpha-CPR is an unproven paper candidate and runs LAST behind a guard:
     # a missing CPR prev-session or quote must never abort the established
     # books above, which have already persisted by this point.
@@ -64,15 +66,17 @@ if __name__ == "__main__":
     except Exception as exc:
         results["alpha_cpr"] = f"{type(exc).__name__}: {exc}"
     try:
-        results["theta_straddle"] = run_theta_straddle_day(
-            arg, require_close=True
-        )
+        if "theta_straddle" not in STOPPED_BOOKS:
+            results["theta_straddle"] = run_theta_straddle_day(
+                arg, require_close=True
+            )
     except Exception as exc:
         results["theta_straddle"] = f"{type(exc).__name__}: {exc}"
     try:
-        results["theta_iron_fly"] = run_theta_iron_fly_day(
-            arg, require_close=True
-        )
+        if "theta_iron_fly" not in STOPPED_BOOKS:
+            results["theta_iron_fly"] = run_theta_iron_fly_day(
+                arg, require_close=True
+            )
     except Exception as exc:
         results["theta_iron_fly"] = f"{type(exc).__name__}: {exc}"
     for tracker, result_key in (("v2.11", "nifty"), ("v2.12", "alpha_v212")):

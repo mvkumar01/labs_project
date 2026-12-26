@@ -284,9 +284,10 @@ def reconcile(conn: sqlite3.Connection, book: Book = MAIN) -> dict:
 
 # --------------------------------------------------------------------- run ---
 def refresh(now: datetime | None = None, *, store: Path = data.STORE, get=data.fetch, force: bool = False,
-            connection: sqlite3.Connection | None = None, log=print) -> dict:
+            connection: sqlite3.Connection | None = None, log=print, twin: bool = True) -> dict:
     """Fetch whatever the archive has published since the last run and, if anything changed,
-    recompute the ledger. Takes minutes the first time (the whole history), seconds after."""
+    recompute the ledger. Takes minutes the first time (the whole history), seconds after.
+    twin=False leaves the crypto-only book as it is."""
     now = now or datetime.now(timezone.utc)
     own = connection is None
     conn = connection or get_conn()
@@ -299,7 +300,7 @@ def refresh(now: datetime | None = None, *, store: Path = data.STORE, get=data.f
         _ensure_tables(conn, CRYPTO_ONLY)
         twin_stale = (_state(conn, "version", CRYPTO_ONLY) != CRYPTO_ONLY.version
                       or _state(conn, "data_through", CRYPTO_ONLY) != fetched["through"])
-        if force or fetched["changed"] or twin_stale:
+        if twin and (force or fetched["changed"] or twin_stale):
             result = {**result, "crypto_only": rebuild(conn, store, get, book=CRYPTO_ONLY)}
         _set_state(conn, error=None)
         return {**result, "added_days": fetched["added_days"], "funding_months": fetched["funding_months"]}
@@ -318,7 +319,8 @@ _last: dict = {}
 def _background() -> None:
     global _last
     try:
-        _last = refresh()
+        from labs.services.live_archive import STOPPED_BOOKS
+        _last = refresh(twin="crypto_xs_c" not in STOPPED_BOOKS)
     except Exception as exc:
         _last = {"error": f"{type(exc).__name__}: {exc}"[:200]}
 

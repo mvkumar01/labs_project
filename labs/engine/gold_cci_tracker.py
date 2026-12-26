@@ -181,9 +181,8 @@ def remember_contracts(conn: sqlite3.Connection, kite=None) -> list[dict]:
     return [{"tradingsymbol": s, "expiry": e, "instrument_token": t} for s, e, t in cur.fetchall()]
 
 
-def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=None) -> tuple[pd.DataFrame, list[dict]]:
-    """The rolled 1-minute series a session is replayed on, as it stood on that session, and its
-    roll table. The front contract on a day is the first one that expires after it."""
+def _update_cache(conn: sqlite3.Connection, session: date, now: datetime, kite=None) -> tuple[date, list[dict]]:
+    """Bring the stored candles up to date for a session. Returns the look-back start and its contracts."""
     seed_cache(conn)
     contracts = remember_contracts(conn, kite)
     start = session - timedelta(days=LOOKBACK_DAYS)
@@ -197,6 +196,35 @@ def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=N
     for c in wanted:
         if kite is not None and c.get("instrument_token"):
             mcx.ensure_minute_bars(kite, c, start, session, now, conn)
+    return start, relevant
+
+
+_candles_at: datetime | None = None
+
+
+def store_candles(now: datetime | None = None, *, every_minutes: int = 5) -> dict:
+    """GOLD candles and contract expiries only, no replay: what the paper loop runs now that this book is archived.
+    The real-money Gold CCI V2 runner reads both from labs.db when it starts a day (live/gold_runner.cached_history)."""
+    global _candles_at
+    now = mcx._to_ist_naive(now or datetime.now(IST))
+    if _candles_at is not None and timedelta(0) <= now - _candles_at < timedelta(minutes=every_minutes):
+        return {"status": "candles only"}
+    from auth.session_manager import get_kite
+    kite = get_kite()
+    conn = get_conn()
+    try:
+        _ensure_tables(conn)
+        _update_cache(conn, now.date(), now, kite)
+    finally:
+        conn.close()
+    _candles_at = now
+    return {"status": "candles only"}
+
+
+def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=None) -> tuple[pd.DataFrame, list[dict]]:
+    """The rolled 1-minute series a session is replayed on, as it stood on that session, and its
+    roll table. The front contract on a day is the first one that expires after it."""
+    start, relevant = _update_cache(conn, session, now, kite)
     frames = []
     for c in relevant:
         frame = mcx.load_minute_bars(c["tradingsymbol"], start, session, conn)

@@ -1,4 +1,5 @@
-"""One process for the MCX real-time DRY runners: the CRUDEOILM combination and the gold CCI short.
+"""One process for the MCX real-time DRY runners: the CRUDEOILM combination. The gold CCI short was archived on
+27 Dec 2026 (Vipin) and is no longer stepped; add ("gold", gr.Runner()) back to the default runners to restore it.
 
 PHASE 0: there is no broker code path here or in either runner. Each runner is stepped in turn
 and isolated from the other: an error in one is logged and the other still runs. They share one
@@ -20,9 +21,9 @@ def run(max_cycles: int | None = None, clock=cr.now_ist, runners: list | None = 
     init_live_db()
     cr.ensure_schema()
     gr.ensure_schema()
-    runners = runners or [("crudem", cr.Runner()), ("gold", gr.Runner())]
-    log.info("mcx_dry_loop boot | phase 0 dry run | runners=%s | crude start %s | gold start %s",
-             [name for name, _ in runners], cr.START, gr.START)
+    runners = runners or [("crudem", cr.Runner())]
+    log.info("mcx_dry_loop boot | phase 0 dry run | runners=%s | crude start %s",
+             [name for name, _ in runners], cr.START)
     cycles = 0
     while True:
         now = clock()

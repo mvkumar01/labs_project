@@ -48,7 +48,6 @@
 
 {% macro labs_nav(active='') -%}
 {% set links = [
-  ('dashboard', '/labs', 'Dashboard'),
   ('alpha', '/labs/live', 'Alpha Labs'),
   ('backtest', '/labs/backtest', 'Backtest'),
   ('simulation', '/labs/simulation', 'Live Simulation'),
@@ -70,7 +69,7 @@
   <a href="/live/configure"{% if active == 'configure' %} class="active"{% endif %}>Configure</a>
   <a href="/live/connect"{% if active == 'broker' %} class="active"{% endif %}>Broker</a>
   {% if is_admin %}<a href="/live/admin"{% if active == 'admin' %} class="active"{% endif %}>Administration</a>{% endif %}
-  <a href="/labs">Labs</a>
+  <a href="/labs/live">Labs</a>
   {{ theme_toggle() }}
 </nav>
 {%- endmacro %}

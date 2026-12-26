@@ -109,18 +109,21 @@ def main() -> None:
     from labs.engine.risk_core_tracker import run_day as run_risk_core_day
     from labs.engine.crude_macd_st_tracker import run_live as run_crude_macd_st_live
     from labs.engine.crudem_combo_tracker import run_live as run_crudem_combo_live
-    from labs.engine.gold_cci_tracker import run_live as run_gold_cci_live
+    from labs.engine.gold_cci_tracker import run_live as run_gold_cci_live, store_candles as store_gold_candles
     from labs.engine.gold_cci_v2_tracker import run_live as run_gold_cci_v2_live
     from labs.engine.btc_rsi_roc_tracker import run_live as run_btc_rsi_roc_live
     from labs.engine.crypto_xs_tracker import run_live as run_crypto_xs_live
     from labs.engine.crypto_trend_tracker import run_live as run_crypto_trend_live
     from labs.services.paper_trade_alerts import emit_paper_trade_alerts
     from labs.engine import tick_replay
+    from labs.engine.nifty_expiry_sale_tracker import BOOKS as EXPIRY_SALE_BOOKS
+    from labs.services.live_archive import STOPPED_BOOKS
+    sale_books = tuple(k for k in EXPIRY_SALE_BOOKS if f"nifty_expiry_sale_{k}" not in STOPPED_BOOKS)
     from labs.engine import bn_alpha_tracker, bn_selective_tracker, nna_tracker, oi_unwind_tracker, sx_alpha_tracker
     alpha_live = {"bn_alpha": bn_alpha_tracker.run_live, "bn_selective": lambda at: bn_selective_tracker.run_day(now=at),
                   "sx_alpha": sx_alpha_tracker.run_live, "nna_v1": nna_tracker.run_live,
                   "oi_unwind": oi_unwind_tracker.run_live}
-    print(f"[paper-loop] started {datetime.now(IST).isoformat()}", flush=True)
+    print(f"[paper-loop] started {datetime.now(IST).isoformat()}; archived, not run: {sorted(STOPPED_BOOKS)}", flush=True)
     try:                          # a prepared one-time repair of stored days, before this process writes any
         from labs.engine import ledger_repair
         repaired = ledger_repair.apply()
@@ -241,12 +244,14 @@ def main() -> None:
                 ("proposer_nifty_v4_fc", run_proposer_nifty_v4_fc_day),
                 ("proposer_nifty_v4_dt25_fc", run_proposer_nifty_v4_dt25_fc_day),
                 ("proposer_v3_dt35_clock", run_proposer_v3_dt35_clock_day),
-                ("nifty_expiry_sale", run_nifty_expiry_sale_day),
+                ("nifty_expiry_sale", lambda day: run_nifty_expiry_sale_day(day, books=sale_books)),
                 ("expiry_strangle", run_expiry_strangle_day),
                 ("nifty_tuesday_put", run_nifty_tuesday_put_day),
                 ("infy_tcs_pair", run_infy_tcs_pair_day),
                 ("risk_core", run_risk_core_day),
             ):
+                if name in STOPPED_BOOKS:      # archived: its stored days stay, nothing is replayed
+                    continue
                 if final:
                     runner = _final_runner(name, runner, now, alpha_live, tick_replay.TICK_BOOKS)
                     if runner is None:
@@ -297,7 +302,9 @@ def main() -> None:
         if _in_mcx_session(now):
             # MCX GOLD CCI short (paper); isolated like the other MCX books.
             try:
-                res = run_gold_cci_live(now)
+                # archived: only its candles are kept coming, the real-money gold runner starts from them
+                gold_step = store_gold_candles if "gold_cci" in STOPPED_BOOKS else run_gold_cci_live
+                res = gold_step(now)
                 if res != last_log["gold_cci"]:
                     print(f"[paper-loop:gold_cci] {now.strftime('%H:%M')} {res}", flush=True)
                     last_log["gold_cci"] = res
@@ -305,7 +312,7 @@ def main() -> None:
                 print(f"[paper-loop:gold_cci] error: {type(exc).__name__}: {exc}", flush=True)
             # Independent V2 paper book, after V1, with isolated margin/data errors.
             try:
-                res = run_gold_cci_v2_live(now)
+                res = None if "gold_cci_v2" in STOPPED_BOOKS else run_gold_cci_v2_live(now)
                 if res != last_log["gold_cci_v2"]:
                     print(f"[paper-loop:gold_cci_v2] {now.strftime('%H:%M')} {res}", flush=True)
                     last_log["gold_cci_v2"] = res

@@ -337,9 +337,10 @@ def simulate(panel: Panel, day: str, book: Book, *, final: bool) -> dict:
     }
 
 
-def simulate_day(trade_date: str, *, now: datetime | None = None) -> dict:
+def simulate_day(trade_date: str, *, now: datetime | None = None, books=None) -> dict:
     """{'is_expiry', 'expiry_code', 'final', 'books': {key: result | {'status': 'skipped', 'error'}}}.
-    Pure: reads market data, writes nothing."""
+    Pure: reads market data, writes nothing. `books`: the keys to replay (default all)."""
+    running = {key: book for key, book in BOOKS.items() if books is None or key in books}
     if date.fromisoformat(trade_date).weekday() >= 5:
         raise ExpirySaleInputError(f"{trade_date} is not a trading weekday")
     frame = _session_frame(trade_date)
@@ -353,9 +354,9 @@ def simulate_day(trade_date: str, *, now: datetime | None = None) -> dict:
     try:
         panel = build_panel(frame[frame["expiry"] == str(code)])
     except ExpirySaleSkip as exc:
-        out["books"] = {key: {"status": "skipped", "error": str(exc)} for key in BOOKS}
+        out["books"] = {key: {"status": "skipped", "error": str(exc)} for key in running}
         return out
-    for key, book in BOOKS.items():
+    for key, book in running.items():
         try:
             out["books"][key] = simulate(panel, trade_date, book, final=final)
         except ExpirySaleSkip as exc:
@@ -402,7 +403,7 @@ def _persist(conn: sqlite3.Connection, r: dict) -> None:
 
 
 def run_day(trade_date: str | None = None, *, persist: bool = True,
-            connection: sqlite3.Connection | None = None, now: datetime | None = None) -> dict:
+            connection: sqlite3.Connection | None = None, now: datetime | None = None, books=None) -> dict:
     """Replay a session (to now, for today) and store it. Idempotent. A day already known not to
     be an expiry day is answered from the sessions table without reading its quotes again."""
     now = now or datetime.now(IST)
@@ -414,7 +415,7 @@ def run_day(trade_date: str | None = None, *, persist: bool = True,
         known = conn.execute("SELECT is_expiry FROM nifty_expiry_sale_sessions WHERE trade_date=?", (trade_date,)).fetchone()
         if known is not None and not known[0]:
             return {"trade_date": trade_date, "status": "not_expiry"}
-        r = simulate_day(trade_date, now=now)
+        r = simulate_day(trade_date, now=now, **({} if books is None else {"books": books}))
         if persist:
             _persist(conn, r)
         if not r["is_expiry"]:

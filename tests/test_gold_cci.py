@@ -165,7 +165,7 @@ def test_ui_patch_applies_next_to_the_crude_wiring_and_is_idempotent(tmp_path):
     routes = (tmp_path / "labs/ui/routes.py").read_text(encoding="utf-8")
     assert routes.count('"gold_cci": "GOLD CCI short"') == 1 and routes.count('@labs_bp.route("/api/gold_cci/backfill"') == 1
     loop = (tmp_path / "pa_paper_tracker_loop.py").read_text(encoding="utf-8")
-    assert loop.count("run_gold_cci_live(now)") == 1 and loop.count("run_crudem_combo_live(now)") == 1
+    assert loop.count("else run_gold_cci_live") == 1 and loop.count("run_crudem_combo_live(now)") == 1
     py_compile.compile(str(tmp_path / "labs/ui/routes.py"), doraise=True)
     py_compile.compile(str(tmp_path / "pa_paper_tracker_loop.py"), doraise=True)
     import jinja2

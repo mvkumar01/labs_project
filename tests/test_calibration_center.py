@@ -56,7 +56,7 @@ def test_calibration_navigation_is_present_on_main_labs_pages():
     # One shared nav (templates/_chrome.html) is used by every Labs page.
     assert "'/labs/calibration', 'Calibration'" in (ROOT / "templates" / "_chrome.html").read_text(
         encoding="utf-8")
-    for template in ("labs.html", "backtest.html", "live_strategy.html"):
+    for template in ("backtest.html", "calibration.html", "live_strategy.html"):
         markup = (ROOT / "templates" / template).read_text(encoding="utf-8")
         assert "{{ labs_nav(" in markup
 

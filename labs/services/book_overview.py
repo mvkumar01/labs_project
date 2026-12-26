@@ -144,7 +144,8 @@ def _sensex(conn, today: str) -> dict:
                  f"Long {held[-1]['side']}" if held else "Flat")
 
 
-def build_overview(conn: sqlite3.Connection, today: str | None = None) -> list[dict]:
+def build_overview(conn: sqlite3.Connection, today: str | None = None, skip=None) -> list[dict]:
+    """`skip(card_key, tab)`: True for a card to leave out; its ledger is then not read at all."""
     today = today or datetime.now(IST).date().isoformat()
     builders = {
         "nifty": lambda: _nifty(conn, today),
@@ -173,11 +174,13 @@ def build_overview(conn: sqlite3.Connection, today: str | None = None) -> list[d
     }
     cards = []
     for key, build in builders.items():
+        if skip is not None and skip(key, None):
+            continue
         try:
             cards.append(build())
         except sqlite3.OperationalError as exc:            # table not created yet
             cards.append({"key": key, **BOOKS[key], "status": "Waiting", "error": str(exc)})
     # the books added after the first fifteen, the dry-run runners and the real-money runners
     from labs.services.book_overview_more import more_cards
-    cards.extend(more_cards(conn, today))
+    cards.extend(more_cards(conn, today, skip))
     return cards

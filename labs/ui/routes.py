@@ -92,7 +92,8 @@ def _attach_daily_trade_sides(conn, rows: list[dict], trades_table: str) -> None
 
 @labs_bp.route("/")
 def dashboard():
-    return render_template("labs.html", bots=get_all_bots_summary())
+    """The old bot dashboard is gone (27 Dec 2026): the labs front page is the Alpha Labs page."""
+    return redirect(url_for("labs.live_strategy"))
 
 
 @labs_bp.route("/backtest")
@@ -356,7 +357,7 @@ def _parse_legs(form) -> list[dict]:
 
 # ── Live (persistent paper strategy tracker) ─────────────────────────────────
 # Tabs shown on /labs/live, in display order. "overview" is the card dashboard.
-from labs.services.live_archive import ARCHIVE_TABS
+from labs.services.live_archive import ARCHIVE_TABS, STOPPED_ON, archived_card, stopped_tab
 
 LIVE_TABS = {
     "overview": "Overview",
@@ -1464,8 +1465,7 @@ def live_strategy():
 
         if active_live_tab == "overview":
             from labs.services.book_overview import build_overview
-            overview_cards = [card for card in build_overview(conn)
-                              if card.get("tab", card["key"]) not in ARCHIVE_TABS]
+            overview_cards = build_overview(conn, skip=archived_card)
             if date_from or date_to:
                 from labs.services.strategy_report import filter_overview
                 overview_cards = filter_overview(conn, overview_cards, date_from, date_to, LIVE_TABS)
@@ -1564,6 +1564,8 @@ def live_strategy():
         active_live_tab=active_live_tab,
         live_tabs=LIVE_TABS,
         archive_tabs=ARCHIVE_TABS,
+        stopped_tab=stopped_tab,
+        stopped_on=STOPPED_ON,
         overview_cards=overview_cards,
         sensex_rows=sensex_rows,
         sensex_trades=sensex_trades,

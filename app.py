@@ -45,7 +45,7 @@ app.register_blueprint(live_bp)
 
 @app.route("/")
 def index():
-    return redirect(url_for("labs.dashboard"))
+    return redirect(url_for("labs.live_strategy"))
 
 
 if __name__ == "__main__":

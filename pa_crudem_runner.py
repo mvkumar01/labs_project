@@ -1,5 +1,5 @@
 """PythonAnywhere-safe launcher for the MCX real-time DRY runners (phase 0): the CRUDEOILM
-combination and the gold CCI short, stepped in one process (live/mcx_dry_loop.py).
+combination (the gold CCI short was archived on 27 Dec 2026), stepped by live/mcx_dry_loop.py.
 
 One always-on PA task. Phase 0 has no broker code path: the runners read Kite market data and
 write their decisions to live.db (live_crudem_* and live_gold_* tables). See live/crudem_runner.py

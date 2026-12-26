@@ -395,7 +395,7 @@ def _real_money() -> list[dict]:
     return cards
 
 
-def more_cards(conn: sqlite3.Connection, today: str) -> list[dict]:
+def more_cards(conn: sqlite3.Connection, today: str, skip=None) -> list[dict]:
     builders = {
         "proposer_px": lambda: _proposer(conn, "proposer_px", today),
         "proposer_v3": lambda: _proposer(conn, "proposer_v3", today),
@@ -455,21 +455,27 @@ def more_cards(conn: sqlite3.Connection, today: str) -> list[dict]:
         "crypto_xs_trend": lambda: _crypto(conn, today, "crypto_xs_trend"),
         "crypto_xs_combo": lambda: _crypto(conn, today, "crypto_xs_combo"),
     }
+    skip = skip or (lambda key, tab: False)
     cards = []
     for key, build in builders.items():
+        if skip(key, MORE_BOOKS[key].get("tab")):
+            continue
         try:
             cards.append(build())
         except sqlite3.OperationalError as exc:                 # table not created yet
             cards.append({"key": key, **MORE_BOOKS[key], "status": "Waiting", "kind": "Simulated", "error": str(exc)})
     for args in (("dry_crudem", "CRUDEOILM Combo (dry run)", "CRUDEOILM futures", "live_crudem", "crudem_combo"),
                  ("dry_gold", "GOLD CCI short (dry run)", "GOLDM futures", "live_gold", "gold_cci")):
+        if skip(args[0], args[4]):
+            continue
         try:
             cards.append(_dry_runner(*args, today))
         except Exception as exc:                                # noqa: BLE001 - live.db absent or no tables yet
             cards.append({"key": args[0], "label": args[1], "instrument": args[2], "size": "1 lot", "tab": args[4],
                           "status": "Waiting", "kind": "Dry run", "error": str(exc)})
     try:
-        cards.extend(_real_money())
+        if not all(skip(key, None) for key in ("live_proposer", "live_nifty", "live_gold")):
+            cards.extend(c for c in _real_money() if not skip(c["key"], None))
     except Exception:                                           # noqa: BLE001 - no live.db on this machine
         pass
     return cards
