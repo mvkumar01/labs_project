@@ -334,6 +334,7 @@ def replay_champion_signals(
     *,
     enable_v211a: bool = False,
     suppress_pc50_call_entries: bool = False,
+    flip_pc50_call_to_put: bool = False,
 ) -> dict:
     """Build v2.11 trades once, before any option-contract pricing.
 
@@ -391,6 +392,7 @@ def replay_champion_signals(
         day["lower"], day["upper"],
         enable_v211a_low_vix_dn_put_trail=v211a_low_vix,
         suppress_pc50_call_entries=suppress_pc50_call_entries,
+        flip_pc50_call_to_put=flip_pc50_call_to_put,
     )
     return {
         "tier": tier,

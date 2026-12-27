@@ -3,7 +3,10 @@ from labs.services.book_overview import BOOKS
 from labs.services.book_overview_more import MORE_BOOKS
 
 # Shared selections until an administrator saves a custom list.
-DEFAULT_SPOTLIGHT = ("nifty_omega", "bn_selective_guard", "bn_selective", "proposer_nifty_scalper_v5")
+DEFAULT_SPOTLIGHT = (
+    "nifty_omega", "bn_selective_guard", "bn_selective", "proposer_nifty_scalper_v5",
+    "nifty_omega_v2", "btc_rsi_roc", "crudem_combo",
+)
 
 GROUPS = {
     "portfolio": ("Portfolio Management", "Rs 1 Cr NIFTY + SENSEX option-selling portfolios: Low, Mid and High"),

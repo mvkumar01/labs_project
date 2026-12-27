@@ -59,4 +59,13 @@ def test_crude_can_be_one_of_several_strategies_once(client):
     assert svc.get_config("slot-user", crude, "strategy_version") == "crudem_combo_v1"
     client.post("/live/slots/add", json={"name": "crude2"}, headers=H)
     assert b"already a strategy on this account" in _configure(client, "crudem_combo_v1").data
+    assert b"already a strategy on this account" in _configure(client, "crudem_trailing_v1").data
     assert b"Gold runs one strategy per account" in _configure(client, "gold_cci_v2").data
+
+
+def test_trailing_preset_saves_without_arming(client):
+    crude = client.post("/live/slots/add", json={"name": "trail"}, headers=H).json["slot"]
+    assert _configure(client, "crudem_trailing_v1").status_code == 302
+    assert svc.get_config("slot-user", crude, "strategy_version") == "crudem_trailing_v1"
+    assert svc.get_config("slot-user", crude, "decision_engine") == "crudem_combo"
+    assert svc.get_mode("slot-user", crude) == "DISARMED"

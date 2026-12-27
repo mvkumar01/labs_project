@@ -32,6 +32,7 @@ import pandas as pd
 
 from live import crudem_contract as contract
 from live import crudem_runner as cr
+from live import crudem_trail_management as trail
 from live import live_executor as ex
 from live import live_service as svc
 from live import strategy_slots as slots
@@ -39,6 +40,7 @@ from live import hand_close
 from live.brokers.crudem_angel import STOP_LIMIT_PTS, CrudemAngelAdapter
 from live.configuration_reconcile import TransactionConnection
 from live.engine import crudem_combo_engine as eng
+from live.engine import crudem_trailing_engine as trailing_engine
 from live.notify import notify_telegram
 from storage.live_db import get_live_conn
 
@@ -98,7 +100,7 @@ def save(conn, user: str, cid: str, state: dict) -> None:
         (cid, user, "OPEN" if held else "NONE", side, held["symbol"] if held else None,
          held.get("entry") if held else None, held["qty"] if held else None,
          held.get("entry_time", held.get("created")) if held else None, int(held["dry"]) if held else 0,
-         contract.VERSION if held else None, ex._now_iso()))
+         held.get("strategy_version", contract.VERSION) if held else None, ex._now_iso()))
 
 
 def pnl(side: int, entry: float, exit_price: float, qty: int) -> tuple[float, float, float]:
@@ -119,7 +121,7 @@ def open_mtm(user: str, cid: str, conn=None) -> dict:
         price = p.get("last_price", p["entry"])
         gross, fees, net = pnl(p["side"], p["entry"], price, p["qty"])
         return dict(open=True, side=LABEL[p["side"]], symbol=p["symbol"], qty=p["qty"], entry_price=p["entry"],
-                    entry_time=p["entry_time"], entry_rule=contract.VERSION, dry_run=int(p["dry"]), ltp_available=True,
+                    entry_time=p["entry_time"], entry_rule=p.get("strategy_version", contract.VERSION), dry_run=int(p["dry"]), ltp_available=True,
                     latest_price=price, latest_time=p.get("last_time", p["entry_time"]), gross_pnl=gross,
                     charges={"total_charges": fees}, charges_total=fees, net_pnl=net,
                     net_points=p["side"] * (price - p["entry"]))
@@ -160,7 +162,7 @@ def book_exit(conn, user: str, cid: str, s: dict, filled: int, avg: float, reaso
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (uuid.uuid4().hex, user, cid, LABEL[p["side"]], p["symbol"], p["entry"], avg, filled, net, gross, fees,
          json.dumps({"total": fees}), net, p["entry_time"], stamp(now), f"{reason} (rule {p['rule']})",
-         contract.VERSION, int(p["dry"])))
+         p.get("strategy_version", contract.VERSION), int(p["dry"])))
     bucket, count = ("realized_pnl_dry", "trade_count_dry") if p["dry"] else ("realized_pnl", "trade_count")
     conn.execute(f"INSERT INTO live_day_pnl(trade_date,user_id,conn_id,realized_pnl,trade_count,"
         f"realized_pnl_dry,trade_count_dry,halted) VALUES(?,?,?,?,?,?,?,0) "
@@ -255,11 +257,16 @@ def hand_closed(conn, user: str, cid: str, s: dict, adapter, now: datetime, actu
 
 def book_entry(conn, user: str, cid: str, s: dict, intent: dict, filled: int, avg: float, now: datetime) -> None:
     member = eng.MEMBER_BY_CID[intent["rule"]]
-    dist, stop, target = eng.levels(member, avg, intent["atr"])
+    version = intent.get("strategy_version", contract.VERSION)
+    if version == contract.TRAILING_VERSION:
+        dist, stop, target = trailing_engine.levels(member, avg, intent["atr"], intent.get("atr15"))
+    else:
+        dist, stop, target = eng.levels(member, avg, intent["atr"])
     stop, target = cr.tick_levels(member.side, stop, target)
     s["position"] = dict(symbol=intent["symbol"], side=member.side, qty=filled, entry=avg, entry_time=stamp(now),
                          trade_date=now.date().isoformat(), dry=intent["dry"], rule=member.cid,
                          signal_ts=intent["signal_ts"], stop_dist=dist, stop=stop, target=target,
+                         strategy_version=version, trail_peak=avg, desired_stop=stop,
                          stop_order=None, stop_failed=None, stop_booked=0, exit_reason=None)
     tag = "DRY-RUN" if intent["dry"] else "LIVE"
     notify_telegram(f"[{tag}] CRUDEOILM {LABEL[member.side]} {filled} {intent['symbol']} @ {avg:.0f} | "
@@ -296,10 +303,11 @@ def entry_price(adapter, intent: dict, now=None):
 
 
 def send(conn, user: str, cid: str, adapter, intent: dict, now: datetime) -> None:
+    version = intent.get("strategy_version", contract.VERSION)
     ex.place_idempotent(adapter, user_id=user, conn_id=cid, idem_key=intent["key"], side=LABEL[intent["side"]],
         symbol=intent["symbol"], qty=intent["qty"], price=intent["price"], action=intent["action"],
-        dry_run=intent["dry"], trade_date=now.date().isoformat(), strategy_version=contract.VERSION,
-        bar_timestamp=intent["created"], entry_rule=contract.VERSION,
+        dry_run=intent["dry"], trade_date=now.date().isoformat(), strategy_version=version,
+        bar_timestamp=intent["created"], entry_rule=version,
         price_fn=(lambda: entry_price(adapter, intent)) if intent["action"] == "ENTER" else None, conn=conn)
 
 
@@ -380,12 +388,14 @@ def cancel_working(cid: str, intent: dict, order_id: str, adapter, now: datetime
 
 
 def queue(conn, user: str, cid: str, s: dict, *, action: str, symbol: str, qty: int, side: int, price: float, dry: bool,
-          now: datetime, reason: str = "", rule=None, atr=None, signal_ts=None) -> None:
+          now: datetime, reason: str = "", rule=None, atr=None, signal_ts=None, atr15=None, version=None) -> None:
+    version = version or (s.get("position") or {}).get("strategy_version") or contract.VERSION
     s["seq"] += 1
-    key = ex.build_idem_key(conn_id=cid, trade_date=now.date().isoformat(), strategy_version=contract.VERSION,
+    key = ex.build_idem_key(conn_id=cid, trade_date=now.date().isoformat(), strategy_version=version,
         bar_timestamp=now.isoformat(), action=action, side=LABEL[side], entry_rule=str(s["seq"]), symbol=symbol)
     s["pending"] = dict(key=key, action=action, symbol=symbol, qty=qty, side=side, price=price, dry=dry,
-                        created=stamp(now), reason=reason, rule=rule, atr=atr, signal_ts=signal_ts)
+                        created=stamp(now), reason=reason, rule=rule, atr=atr, signal_ts=signal_ts,
+                        atr15=atr15, strategy_version=version)
     save(conn, user, cid, s)
     conn.commit()
 
@@ -414,6 +424,7 @@ def read_stop(conn, adapter, p: dict) -> tuple[str, int, float | None]:
         filled = filled or p["qty"] + p.get("stop_booked", 0)
     else:
         stop["state"] = "working"
+    trail.observe_stop(conn, p, order, status)
     svc.update_order_ledger(stop["key"], status=status, avg_fill_price=avg, conn=conn)
     return status, filled, avg
 
@@ -489,7 +500,7 @@ def kill_stop(conn, cid: str, p: dict, adapter, now: datetime) -> None:
         log.warning("stop cancel failed: %s %s | conn=%s", type(e).__name__, str(e)[:160], cid)
 
 
-def manage(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
+def manage(conn, user: str, cid: str, s: dict, adapter, now: datetime, series=None) -> None:
     p = s["position"]
     in_session = now.weekday() < 5 and cr.SESSION_OPEN <= now.time() < cr.SESSION_END
     held = {"position": "OPEN", "entry_time": p.get("entry_time", p.get("created"))}   # as save() mirrors it
@@ -523,8 +534,30 @@ def manage(conn, user: str, cid: str, s: dict, adapter, now: datetime) -> None:
         price = None
     if price is not None:
         p["last_price"], p["last_time"] = price, stamp(now)
+    if trail.active(p) and in_session and not p.get("exit_reason") and now.time() < cr.EOD_EXIT:
+        try:
+            if series is None:
+                series = _runtime.setdefault(cid, {}).setdefault("series", cr.Series(cr.KiteFeed()))
+            trail.advance(p, series, now, SETTLE_S)
+        except Exception as exc:
+            log.warning("CRUDEOILM trailing data unavailable: %s", type(exc).__name__)
+    if trail.active(p) and not p["dry"] and not trail.settle_modify(
+            conn, user, cid, s, adapter, now, read_stop=read_stop, save=save, block=block,
+            request_outcome=request_outcome):
+        if not p.get("exit_reason"):
+            p["exit_reason"] = exit_reason(p, price, now) or ("trail_crossed" if trail.crossed(p, price) else None)
+        save(conn, user, cid, s)
+        conn.commit()
+        return
+    if trail.active(p) and not p["dry"] and (p.get("stop_order") or {}).get("state") == "dead" and not p.get("exit_reason"):
+        p["stop_failed"] = p.get("stop_failed") or "broker killed it"
     reason = exit_reason(p, price, now)
+    if not reason and trail.crossed(p, price):
+        reason = "trail_crossed"
     if not reason or not in_session:
+        if not reason and in_session and price is not None and trail.active(p) and not p["dry"]:
+            trail.maybe_modify(conn, user, cid, s, adapter, now, read_stop=read_stop, save=save, block=block,
+                               request_outcome=request_outcome, alert=alert)
         save(conn, user, cid, s)
         conn.commit()
         return
@@ -582,13 +615,14 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
         return
     symbol, qty = front["tradingsymbol"], svc.get_lots(user, cid, conn) * eng.LOT_QTY
     prepare_margin(user, cid, runtime, adapter, symbol, qty, now, conn)
+    version = svc.get_config(user, cid, "strategy_version", conn) or contract.VERSION
     if not series.ready(now):
         if now.second >= ENTRY_WINDOW_S:
             s["last_minute"] = cutoff.isoformat()
             save(conn, user, cid, s)
             conn.commit()
         return
-    fires = series.fires(now)
+    fires = trailing_engine.pending_fires(series.frame(now), cutoff) if version == contract.TRAILING_VERSION else series.fires(now)
     s["last_minute"] = cutoff.isoformat()
     save(conn, user, cid, s)
     conn.commit()
@@ -622,7 +656,7 @@ def enter(conn, user: str, cid: str, s: dict, adapter, now: datetime, dry: bool,
     decision(conn, cid, fire, "taken", f"delay {now.second}s", now)
     queue(conn, user, cid, s, action="ENTER", symbol=symbol, qty=qty, side=member.side,
           price=adapter.limit(symbol, buy=member.side > 0), dry=dry, now=now, rule=member.cid,
-          atr=fire["atr_stop_dist"], signal_ts=str(fire["signal_ts"]))
+          atr=fire["atr_stop_dist"], signal_ts=str(fire["signal_ts"]), atr15=fire.get("atr15"), version=version)
     settle(conn, user, cid, s, adapter, now)
 
 
@@ -675,7 +709,7 @@ def process(user: str, cid: str, *, adapters: dict, now=None, series=None) -> No
             if s.get("pending"):
                 return
         if s.get("position"):
-            manage(conn, user, cid, s, adapter, now)
+            manage(conn, user, cid, s, adapter, now, series=series)
             return
         enter(conn, user, cid, s, adapter, now, dry, series, live_clock)
     finally:

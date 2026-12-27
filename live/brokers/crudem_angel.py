@@ -18,6 +18,10 @@ _KITE_SYMBOL = r"CRUDEOILM\d{2}[A-Z]{3}FUT"
 _ANGEL_SYMBOL = r"CRUDEOILM\d{2}[A-Z]{3}\d{2}FUT"
 
 
+class StopModificationMismatch(RuntimeError):
+    """Broker acknowledgement did not identify the stop that was modified."""
+
+
 class CrudemAngelAdapter(angel.AngelAdapter):
     _EXCHANGE, _segment, _underlying, _PRODUCT = "MCX", "MCX", "CRUDEOILM", "CARRYFORWARD"
 
@@ -192,3 +196,26 @@ class CrudemAngelAdapter(angel.AngelAdapter):
         """Cancel an entry or exit limit that is still working at the broker."""
         send_order(self, "cancel", dict(variety="NORMAL", orderid=str(order_id)), key)
         self._invalidate_reads()
+
+    def modify_stop(self, *, order_id, side, symbol, qty, trigger, idempotency_key):
+        """Modify the owned resting stop in place; confirmation is read separately."""
+        if not angel._live_orders_enabled():
+            raise NotImplementedError("Angel live order placement is disabled")
+        if side not in ("LONG", "SHORT") or qty < LOT_QTY or int(qty) != qty or qty % LOT_QTY:
+            raise ValueError("Invalid CRUDEOILM stop modification quantity or side")
+        if not self.holds(symbol, side, qty):
+            raise RuntimeError("CRUDEOILM stop modification requires the owned position")
+        meta = self._resolve_symbol_meta(symbol)
+        buy = side == "SHORT"
+        limit = trigger + STOP_LIMIT_PTS if buy else trigger - STOP_LIMIT_PTS
+        params = dict(orderid=str(order_id), variety="STOPLOSS", ordertype="STOPLOSS_LIMIT", duration="DAY",
+                      tradingsymbol=meta["symbol"], symboltoken=meta["token"], transactiontype="BUY" if buy else "SELL",
+                      exchange="MCX", producttype="CARRYFORWARD", quantity=int(qty),
+                      triggerprice=self._checked_price(trigger), price=self._checked_price(limit))
+        try:
+            result = send_order(self, "modify", params, idempotency_key)
+        finally:
+            self._invalidate_reads()
+        returned = (result.get("data") or {}).get("orderid") if isinstance(result, dict) else None
+        if str(returned) != str(order_id):
+            raise StopModificationMismatch("Angel stop modification acknowledgement needs reconciliation")

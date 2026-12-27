@@ -35,6 +35,7 @@ from flask import (
 
 from live import live_service as svc
 from live import live_executor as ex
+from live import crudem_contract as crude_contract
 from live import control_plane as cp
 from live import proposer_sizing as sizing
 from live import strategy_slots as slots
@@ -179,7 +180,7 @@ def _adapter_for(broker: str, *, user_id: str, conn_id: str, creds: dict):
         if svc.get_config(user_id, conn_id, "strategy_version") == "gold_cci_v2":
             from live.brokers.gold_angel import GoldAngelAdapter
             return GoldAngelAdapter(user_id=user_id, conn_id=conn_id, creds=creds)
-        if svc.get_config(user_id, conn_id, "strategy_version") == "crudem_combo_v1":
+        if crude_contract.selected(svc.get_config(user_id, conn_id, "strategy_version")):
             from live.brokers.crudem_angel import CrudemAngelAdapter
             return CrudemAngelAdapter(user_id=user_id, conn_id=conn_id, creds=creds)
         from live.brokers.angel import AngelAdapter
@@ -560,6 +561,7 @@ STRATEGY_PRESETS = {
     "bn_selective": ("bn_selective", "bn_selective"),
     "gold_cci_v2": ("gold_cci", "gold_cci_v2"),
     "crudem_combo_v1": ("crudem_combo", "crudem_combo_v1"),
+    "crudem_trailing_v1": ("crudem_combo", "crudem_trailing_v1"),
     "legacy_v211":   ("signal_engine",   "hybrid_alpha_v28"),
     "champion_v211": ("champion_replay", "v2.11"),
     "champion_v211b": ("champion_replay", "v2.11b"),
@@ -603,6 +605,7 @@ STRATEGY_LABELS = {
                      "trail 50 after 100; ATM monthly option)"),
     "gold_cci_v2": "Gold CCI V2 (GOLD futures short; 3% daily net target; bullish entry filter)",
     "crudem_combo_v1": "CRUDEOILM Combo (six rules, long and short; stop at Angel One, flat 23:29)",
+    "crudem_trailing_v1": "CRUDEOILM Combo trailing (EMA / ATR15 / BE 1.5R / 0.75R trail)",
     "legacy_v211":   "Alpha v2.11 (legacy)",
     "champion_v211": "Alpha v2.11",
     "champion_v211b": "Alpha 2.11 replay (B)",
@@ -633,7 +636,7 @@ NIFTY_SCALPER_PRESETS = ("nifty_scalper_v1", "nifty_scalper_v3", "nifty_scalper_
 # its code, engine version and KNOWN_VERSIONS entry stay, an account already on it keeps it (shown and saveable), and
 # adding its key here brings it back.
 # Nifty Scalper V4 archived 2026-12-06 (Vipin: "disable only Nifty Scalper V4 live"; V5 guard replaces it).
-ACTIVE_PRESETS = ("nifty_omega", "bn_selective", "gold_cci_v2", "crudem_combo_v1", "champion_v214e", SENSEX_V45,
+ACTIVE_PRESETS = ("nifty_omega", "bn_selective", "gold_cci_v2", "crudem_combo_v1", "crudem_trailing_v1", "champion_v214e", SENSEX_V45,
                   "nifty_scalper_v5_guard",
                   "nifty_scalper_v3_reverse", "oi_unwind_nifty", "oi_unwind_sensex")
 
@@ -741,8 +744,8 @@ def _current_strategy_preset(user_id: str, conn_id: str) -> str:
         return "bn_selective"
     if de == "gold_cci" and sv == "gold_cci_v2":
         return "gold_cci_v2"
-    if de == "crudem_combo" and sv == "crudem_combo_v1":
-        return "crudem_combo_v1"
+    if de == "crudem_combo" and crude_contract.selected(sv):
+        return sv
     if de == "proposer":
         if sv in {v for v, _ in SENSEX_V45_FLOORS.values()}:
             return SENSEX_V45
@@ -822,19 +825,20 @@ def configure():
             return _render_configure(user_id, conn_id, error=(
                 f"{STRATEGY_LABELS.get(strat, strat)} is archived. Nothing was changed."))
         broker_clear = False
-        gold_config = (strat in ("gold_cci_v2", "crudem_combo_v1")
-                       or _current_strategy_preset(user_id, conn_id) in ("gold_cci_v2", "crudem_combo_v1"))
+        current_preset = _current_strategy_preset(user_id, conn_id)
+        gold_config = (strat == "gold_cci_v2" or crude_contract.selected(strat)
+                       or current_preset == "gold_cci_v2" or crude_contract.selected(current_preset))
         several = slots.has_named_slots(user_id, conn_id)
         if several and (strat == "gold_cci_v2" or _current_strategy_preset(user_id, conn_id) == "gold_cci_v2"):
             return _render_configure(user_id, conn_id, error=(
                 "Gold runs one strategy per account. Remove the other strategies first."))
-        if several and strat == "crudem_combo_v1" and any(
-                sid != conn_id and svc.get_config(user_id, sid, "strategy_version") == "crudem_combo_v1"
+        if several and crude_contract.selected(strat) and any(
+                sid != conn_id and crude_contract.selected(svc.get_config(user_id, sid, "strategy_version"))
                 for sid in slots.list_slots(user_id, conn_id)):
             return _render_configure(user_id, conn_id, error="CRUDEOILM Combo is already a strategy on this account.")
         if several:
             gold_config = False            # the strategy's own idle check below replaces the broker-wide one
-        if strat == "crudem_combo_v1" and broker != "angel":
+        if crude_contract.selected(strat) and broker != "angel":
             return _render_configure(user_id, conn_id, error="CRUDEOILM Combo requires an Angel One connection with MCX enabled.")
         if strat == "gold_cci_v2" and broker not in ("zerodha", "angel"):
             return _render_configure(user_id, conn_id, error="Gold CCI V2 requires an Angel One or Zerodha connection with MCX enabled.")

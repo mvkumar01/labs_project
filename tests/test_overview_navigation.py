@@ -139,7 +139,8 @@ def test_invalid_and_missing_csrf_do_not_overwrite_saved_settings(client):
 
 
 def test_spotlight_contains_only_curated_tiles_and_the_editor_is_admin_only():
-    assert DEFAULT_SPOTLIGHT == ("nifty_omega", "bn_selective_guard", "bn_selective", "proposer_nifty_scalper_v5")
+    assert DEFAULT_SPOTLIGHT == ("nifty_omega", "bn_selective_guard", "bn_selective", "proposer_nifty_scalper_v5",
+                                 "nifty_omega_v2", "btc_rsi_roc", "crudem_combo")
     cards = [card("nifty_omega", "NIFTY options"), card("gold_cci_v2", "GOLD futures"),
              card("bn_selective_guard", "BANKNIFTY options"), card("proposer_nifty_scalper_v5", "NIFTY options")]
     assert build_navigation(cards, "banknifty")["cards"] == [cards[2]]

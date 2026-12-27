@@ -2027,7 +2027,8 @@ def run(task_id: str = None, max_cycles: int = None,
     processing it independently. `adapter_factory` is injectable for tests."""
     task_id = task_id or f"live_runner:{os.getpid()}:{uuid.uuid4().hex[:8]}"
     init_live_db()
-    log.info("live_runner boot | task=%s | gold_abi=%s | crudem_abi=%s", task_id, ex.gold_v2.ABI, ex.crudem.ABI)
+    log.info("live_runner boot | task=%s | gold_abi=%s | crudem_abi=%s | crudem_trailing_abi=%s",
+             task_id, ex.gold_v2.ABI, ex.crudem.ABI, ex.crudem.TRAILING_ABI)
 
     heartbeat_stop = threading.Event()
     heartbeat_thread = None

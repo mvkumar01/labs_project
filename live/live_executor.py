@@ -108,7 +108,7 @@ def expected_decision_abi(strategy_version) -> str:
     if gold_v2.selected(strategy_version):
         return gold_v2.ABI
     if crudem.selected(strategy_version):
-        return crudem.ABI
+        return crudem.abi(strategy_version)
     return PROPOSER_DECISION_ABI if is_proposer_strategy(strategy_version) else LIVE_DECISION_ABI
 
 

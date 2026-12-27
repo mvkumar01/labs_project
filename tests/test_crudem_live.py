@@ -155,6 +155,86 @@ def later(seconds):
     return NOW + timedelta(seconds=seconds)
 
 
+class TrailingBroker(Broker):
+    def __init__(self):
+        super().__init__()
+        self.modifications = []
+        self.modify_confirm = True
+
+    def place_stop(self, *, side, symbol, qty, trigger, idempotency_key):
+        result = super().place_stop(side=side, symbol=symbol, qty=qty, trigger=trigger,
+                                    idempotency_key=idempotency_key)
+        self.status[result.broker_order_id].update(triggerprice=trigger, price=trigger-20)
+        return result
+
+    def modify_stop(self, *, order_id, side, symbol, qty, trigger, idempotency_key):
+        self.modifications.append((order_id, trigger, idempotency_key))
+        if not self.modify_confirm:
+            raise RuntimeError("uncertain modification")
+        self.status[order_id].update(triggerprice=trigger, price=trigger-20)
+
+
+def trailing_position(conn, broker, *, dry=False):
+    svc.set_config(USER, CID, "strategy_version", cc.TRAILING_VERSION, conn)
+    s = r.load(conn, USER, CID)
+    r.queue(conn, USER, CID, s, action="ENTER", symbol=SYMBOL, qty=10, side=1, price=9800,
+            dry=dry, now=NOW, rule=RULE_LONG, atr15=40., version=cc.TRAILING_VERSION,
+            signal_ts="2026-11-03 10:14:00")
+    r.settle(conn, USER, CID, s, broker, NOW)
+    s = r.load(conn, USER, CID)
+    # The initial live stop must rest before any trail can run.
+    if not dry:
+        r.manage(conn, USER, CID, s, broker, NOW)
+    return r.load(conn, USER, CID)
+
+
+def trailing_series():
+    # The fill minute's high and the still-open minute's high must be ignored.
+    return SimpleNamespace(refresh=lambda now: None, frames={SYMBOL: pd.DataFrame({
+        "ts": pd.to_datetime(["2026-11-03 10:15", "2026-11-03 10:16", "2026-11-03 10:17"]),
+        "high": [10100., 9920., 10100.], "low": [9790., 9800., 9800.]})})
+
+
+def test_trailing_preset_updates_only_the_owned_confirmed_stop(conn):
+    broker = TrailingBroker()
+    s = trailing_position(conn, broker)
+    p = s["position"]
+    assert p["strategy_version"] == cc.TRAILING_VERSION
+    assert (p["stop_dist"], p["stop"], p["target"]) == (60., 9740., 10094.)
+    broker.ltp = 9905.
+    now = later(120)
+    r.manage(conn, USER, CID, s, broker, now, series=trailing_series())
+    p = r.load(conn, USER, CID)["position"]
+    assert p["stop"] == 9875. and p["trail_peak"] == 9920.
+    assert len(broker.modifications) == 1 and broker.modifications[0][:2] == (broker.stop_id, 9875.)
+    assert not broker.cancels and not p["stop_order"].get("modify")
+    r.manage(conn, USER, CID, r.load(conn, USER, CID), broker, now, series=trailing_series())
+    assert len(broker.modifications) == 1
+
+
+def test_uncertain_trailing_modification_is_not_resent_or_assumed_filled(conn, monkeypatch):
+    broker = TrailingBroker()
+    s = trailing_position(conn, broker)
+    broker.ltp = 9905.
+    broker.modify_confirm = False
+    monkeypatch.setattr(r, "request_outcome", lambda *args: "uncertain")
+    now = later(120)
+    r.manage(conn, USER, CID, s, broker, now, series=trailing_series())
+    p = r.load(conn, USER, CID)["position"]
+    assert p["stop"] == 9740. and p["desired_stop"] == 9875. and p["stop_order"]["modify"]
+    broker.ltp = 9870.
+    r.manage(conn, USER, CID, r.load(conn, USER, CID), broker, now + timedelta(seconds=20), series=trailing_series())
+    p = r.load(conn, USER, CID)["position"]
+    assert len(broker.modifications) == 1 and not broker.cancels and p["exit_reason"] == "trail_crossed"
+    assert svc.get_config(USER, CID, "reconcile_blocked", conn) == "1"
+
+
+def test_trailing_abi_is_distinct_and_existing_preset_unchanged():
+    assert ex.expected_decision_abi(cc.VERSION) == cc.ABI
+    assert ex.expected_decision_abi(cc.TRAILING_VERSION) == cc.TRAILING_ABI
+    assert cc.ABI != cc.TRAILING_ABI
+
+
 def test_entry_sets_levels_from_the_fill_and_rests_the_stop_at_once(conn):
     b = Broker()
     s = open_position(conn, b)
@@ -657,6 +737,19 @@ def test_stop_needs_the_position_it_protects(angel):
     a, _, sent = angel
     assert a.place_stop(side="LONG", symbol=SYMBOL, qty=10, trigger=9700, idempotency_key="k").status == "NO_POSITION"
     assert not sent
+
+
+def test_modify_uses_the_existing_stop_id_and_correct_limit(angel):
+    a, _, sent = angel
+    a._resolve_symbol_meta(SYMBOL)
+    held(a, 10)
+    a.modify_stop(order_id="1", side="LONG", symbol=SYMBOL, qty=10, trigger=9875, idempotency_key="m")
+    op, order = sent[0]
+    assert op == "modify" and order["orderid"] == "1" and order["quantity"] == 10
+    assert (order["variety"], order["ordertype"], order["transactiontype"], order["triggerprice"], order["price"]) == (
+        "STOPLOSS", "STOPLOSS_LIMIT", "SELL", 9875, 9855)
+    with pytest.raises(ca.StopModificationMismatch):
+        a.modify_stop(order_id="2", side="LONG", symbol=SYMBOL, qty=10, trigger=9876, idempotency_key="m2")
 
 
 def test_position_read_failure_is_not_flat(angel):

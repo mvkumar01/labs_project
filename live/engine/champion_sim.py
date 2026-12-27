@@ -290,7 +290,8 @@ def simulate(adf, ce_map, pe_map, ohlc: OHLC, date_str, day_use_trail, sgap,
              enable_cpr_tp=False,
              cpr_min_dist=0.0,
              close_eod=True, return_state=False,
-             entries_until_ts=None):
+             entries_until_ts=None,
+             flip_pc50_call_to_put=False):
     """Faithful port of v79_v281_isolation.sim() with the champion flag set.
 
     Returns (pnl_pts, trades) where each trade carries entry/exit timestamps,
@@ -320,6 +321,10 @@ def simulate(adf, ce_map, pe_map, ohlc: OHLC, date_str, day_use_trail, sgap,
     `suppress_pc50_call_entries` is the isolated Alpha v2.11 champion replay B
     decision gate. A qualifying PC50 CALL remains flat; PUT entries and every
     PC250/PC400 entry retain the original v2.11 behavior.
+
+    `flip_pc50_call_to_put` is the Alpha 2.14 paper variant. A qualifying PC50
+    CALL enters a PUT and follows the normal PUT exit path. Other entries are
+    unchanged. It must not be combined with the suppression gate.
 
     `entry_spot_close_confirmed` modifies only the entry-spot overlay. A CALL
     stop is confirmed when the completed one-minute close is at/below its
@@ -1005,12 +1010,21 @@ def simulate(adf, ce_map, pe_map, ohlc: OHLC, date_str, day_use_trail, sgap,
             if suppress_pc50_call_entries and tier == "PC50" and new_pos == "call":
                 entered = False
 
+            flipped_pc50_call = bool(
+                entered and flip_pc50_call_to_put and tier == "PC50"
+                and new_pos == "call"
+            )
+            if flipped_pc50_call:
+                new_pos = "put"
+
             if entered:
                 pos = new_pos
                 fill_entry_spot = float(esp)
                 entry_ts = c["timestamp"]
                 entry_alpha = ca
-                entry_rule = rule_tag
+                entry_rule = (
+                    f"{rule_tag}_PC50_CALL_TO_PUT" if flipped_pc50_call else rule_tag
+                )
                 # Alpha-CPR overlay — resolve structural levels off the entry
                 # spot. CALL: stop = nearest level below, target = nearest
                 # above; PUT mirrors. None when the entry spot sits outside the
