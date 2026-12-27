@@ -4,7 +4,7 @@
   {% for key, label in archive_tabs.items() %}
   <a class="card" style="text-decoration:none;color:inherit" href="{{ url_for('labs.live_strategy', tab=key, date_from=date_from, date_to=date_to) }}">
     <div class="v" style="font-size:18px">{{ label }}</div>
-    <div class="sub-k">{% if stopped_tab(key) %}Stopped {{ stopped_on }} &middot; {% endif %}View performance &amp; history &rarr;</div>
+    <div class="sub-k">{% if stopped_tab(key) %}Stopped {{ stopped_on(key) }} &middot; {% endif %}View performance &amp; history &rarr;</div>
   </a>
   {% endfor %}
 </div>

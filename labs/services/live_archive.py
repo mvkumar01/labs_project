@@ -28,6 +28,8 @@ ARCHIVE_TABS = {
     "gold_cci_v2": "Gold CCI V2 · 3%",
     "crypto_xs": "Crypto taker imbalance",
     "crypto_xs_c": "Crypto taker imbalance · crypto only",
+    "crudeoilm_ma20": "CRUDEOILM EMA20",
+    "crudeoilm_keltner": "CRUDEOILM Keltner/Star",
 }
 
 # Overview cards that are gone although their tab stays (the expiry sale keeps book A) or have no tab of their own.
@@ -38,13 +40,16 @@ ARCHIVED_CARDS = frozenset({
 
 # Paper books the paper loop no longer replays, by the loop's own names (sensex_alpha_inverted is the Sensex_alpha tab).
 # gold_cci: its candle download goes on (gold_cci_tracker.store_candles), the real-money gold runner starts from it.
+# crudeoilm_ma20, crudeoilm_keltner: the paper loop has not run them since 14 Oct 2026.
 # crypto_xs is archived but NOT stopped: Crypto trend reads its candles and Crypto taker + trend its daily results.
 STOPPED_BOOKS = frozenset({
     "theta_straddle", "theta_iron_fly", "sensex_alpha_inverted", "proposer_px", "proposer_v3", "proposer_v3_dt35",
     "proposer_v3_dt35_clock", "proposer_v4", "proposer_v5", "proposer_v5_dt25", "proposer_v6_dt25_f125", "gold_cci",
     "gold_cci_v2", "crypto_xs_c", "nifty_expiry_sale_B", "nifty_expiry_sale_B50",
+    "crudeoilm_ma20", "crudeoilm_keltner",
 })
 STOPPED_ON = "27 Dec 2026"
+STOPPED_EARLIER = {"crudeoilm_ma20": "14 Oct 2026", "crudeoilm_keltner": "14 Oct 2026"}
 
 
 def archived_card(card_key: str, tab: str | None = None) -> bool:
@@ -54,3 +59,7 @@ def archived_card(card_key: str, tab: str | None = None) -> bool:
 
 def stopped_tab(tab: str) -> bool:
     return tab in STOPPED_BOOKS or (tab == "sensex_alpha" and "sensex_alpha_inverted" in STOPPED_BOOKS)
+
+
+def stopped_on(tab: str) -> str:
+    return STOPPED_EARLIER.get(tab, STOPPED_ON)

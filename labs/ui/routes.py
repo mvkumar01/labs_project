@@ -357,7 +357,7 @@ def _parse_legs(form) -> list[dict]:
 
 # ── Live (persistent paper strategy tracker) ─────────────────────────────────
 # Tabs shown on /labs/live, in display order. "overview" is the card dashboard.
-from labs.services.live_archive import ARCHIVE_TABS, STOPPED_ON, archived_card, stopped_tab
+from labs.services.live_archive import ARCHIVE_TABS, archived_card, stopped_on, stopped_tab
 
 LIVE_TABS = {
     "overview": "Overview",
@@ -432,6 +432,8 @@ LIVE_TABS = {
     "crudem_trailing": "CRUDEOILM Combo · trailing (paper)",
     "gold_cci": "GOLD CCI short",
     "gold_cci_v2": "Gold CCI V2 · 3%",
+    "crudeoilm_ma20": "CRUDEOILM EMA20",
+    "crudeoilm_keltner": "CRUDEOILM Keltner/Star",
 }
 
 
@@ -921,12 +923,15 @@ def live_strategy():
                 if "no such table" not in str(exc):
                     iron_fly_stats = {"error": str(exc)}
 
-        if active_live_tab == "crude_macd_st":
+        if active_live_tab in ("crude_macd_st", "crudeoilm_ma20", "crudeoilm_keltner"):
             try:
+                mini = active_live_tab != "crude_macd_st"      # the two archived CRUDEOILM books: slippage, no prev close
+                pdc_select = "NULL AS pdc" if mini else "pdc"
+                slippage_select = "slippage_rs" if mini else "0 AS slippage_rs"
                 cur = conn.execute(
-                    "SELECT trade_date,status,tradingsymbol,expiry,pdc,valid_bars,n_signals,"
+                    f"SELECT trade_date,status,tradingsymbol,expiry,{pdc_select},{slippage_select},valid_bars,n_signals,"
                     "n_trades,open_trades,wins,gross_rs,charges_rs,net_rs,qty,error,updated_at "
-                    "FROM crude_macd_st_daily WHERE 1=1 "
+                    f"FROM {active_live_tab}_daily WHERE 1=1 "
                     f"{date_clause} ORDER BY trade_date DESC LIMIT 400",
                     date_params,
                 )
@@ -935,8 +940,8 @@ def live_strategy():
                 trade_cur = conn.execute(
                     "SELECT trade_date,seq,tradingsymbol,signal_ts,entry_ts,exit_ts,entry_price,"
                     "exit_price,stop_price,target_price,stop_dist,r_multiple,points,qty,gross_rs,"
-                    "charges_rs,net_rs,status,exit_reason,bars_held,notional_rs,margin_rs,margin_source "
-                    "FROM crude_macd_st_trades "
+                    f"charges_rs,{slippage_select},net_rs,status,exit_reason,bars_held,notional_rs,margin_rs,margin_source "
+                    f"FROM {active_live_tab}_trades "
                     f"WHERE 1=1 {date_clause} ORDER BY trade_date DESC, seq DESC LIMIT 500",
                     date_params,
                 )
@@ -962,6 +967,7 @@ def live_strategy():
                         "stops": sum(1 for t in closed if t["exit_reason"] == "stop"),
                         "gross_total": round(sum(float(t["gross_rs"] or 0) for t in closed), 2),
                         "charges_total": round(sum(float(t["charges_rs"] or 0) for t in closed), 2),
+                        "slippage_total": round(sum(float(t["slippage_rs"] or 0) for t in closed), 2),
                         "net_total": round(sum(float(t["net_rs"] or 0) for t in closed), 2),
                         "open_net": round(sum(float(t["net_rs"] or 0) for t in crude_trades
                                               if t["status"] == "open"), 2),
@@ -1580,7 +1586,7 @@ def live_strategy():
         live_tabs=LIVE_TABS,
         archive_tabs=ARCHIVE_TABS,
         stopped_tab=stopped_tab,
-        stopped_on=STOPPED_ON,
+        stopped_on=stopped_on,
         overview_cards=overview_cards,
         sensex_rows=sensex_rows,
         sensex_trades=sensex_trades,
@@ -1595,6 +1601,7 @@ def live_strategy():
         crude_rows=crude_rows,
         crude_trades=crude_trades,
         crude_stats=crude_stats,
+        crude_is_mini=active_live_tab in ("crudeoilm_ma20", "crudeoilm_keltner"),
         btc_rows=btc_rows,
         btc_trades=btc_trades,
         btc_stats=btc_stats,

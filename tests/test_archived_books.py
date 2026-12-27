@@ -1,4 +1,4 @@
-"""The books archived on 27 Dec 2026: gone from the Overview, still readable, and no longer replayed."""
+"""The books archived on 27 Dec 2026 (21 in the morning, two CRUDEOILM books later): gone from the Overview, still readable, and no longer replayed."""
 import ast
 import sqlite3
 from datetime import datetime
@@ -13,7 +13,7 @@ LISTED = {
     "crypto_xs", "crypto_xs_c", "gold_cci", "dry_gold", "gold_cci_v2", "live_gold", "theta_straddle", "theta_iron_fly",
     "live_nifty", "nifty_expiry_sale_B50", "nifty_expiry_sale_B", "proposer_v3_dt35_clock", "live_proposer",
     "proposer_v6_dt25_f125", "proposer_v5_dt25", "proposer_v5", "proposer_v4", "proposer_v3_dt35", "proposer_v3",
-    "proposer_px", "sensex_alpha",
+    "proposer_px", "sensex_alpha", "crudeoilm_ma20", "crudeoilm_keltner",
 }
 
 
@@ -51,12 +51,35 @@ def test_archived_tabs_still_open(client):
         assert client.get(f"/labs/live?tab={tab}").status_code == 200, tab
     page = client.get("/labs/live?tab=archive").get_data(as_text=True)
     assert "Sensex V5 2.5%" in page and arch.STOPPED_ON in page
+    assert "CRUDEOILM EMA20" in page and page.count("Stopped 14 Oct 2026") == 2
+
+
+@pytest.mark.parametrize("key", ["crudeoilm_ma20", "crudeoilm_keltner"])
+def test_the_crude_books_show_their_history(client, monkeypatch, tmp_path, key):
+    from storage import db as database
+    from labs.engine import paper_strategy_tracker
+    from labs.engine.crudeoilm_ma20_tracker import _ensure_tables
+    path = tmp_path / "labs.db"
+    conn = sqlite3.connect(path)
+    paper_strategy_tracker._ensure_tables(conn)                                    # the page reads the NIFTY book first
+    _ensure_tables(conn, key)
+    conn.execute(f"INSERT INTO {key}_daily VALUES ('2026-10-14','closed','CRUDEOILM26OCTFUT','2026-10-19',800,1,1,0,1,"
+                 "1300,50,20,1230,10,'v',NULL,'2026-10-14 23:30')")
+    conn.execute(f"INSERT INTO {key}_trades VALUES ('2026-10-14',1,'CRUDEOILM26OCTFUT','2026-10-14 10:15','2026-10-14 10:16',"
+                 "'2026-10-14 12:00',9000,9130,8910,9135,90,1.4,130,10,1300,50,20,1230,'closed','target',100,90000,90000,'notional')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(database, "get_conn", lambda: sqlite3.connect(path))
+    page = client.get(f"/labs/live?tab={key}").get_data(as_text=True)
+    assert arch.ARCHIVE_TABS[key] in page and "1,230.00" in page and "CRUDEOILM26OCTFUT" in page
+    assert "estimated slippage" in page and "crude-backfill\"" not in page and "Crude book unavailable" not in page
 
 
 def test_every_stopped_name_is_one_the_loop_runs():
     tree = ast.parse((ROOT / "pa_paper_tracker_loop.py").read_text(encoding="utf-8"))
     names = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-    other = {"crypto_xs_c", "nifty_expiry_sale_B", "nifty_expiry_sale_B50"}          # parts of a shared runner
+    other = {"crypto_xs_c", "nifty_expiry_sale_B", "nifty_expiry_sale_B50",          # parts of a shared runner
+             "crudeoilm_ma20", "crudeoilm_keltner"}                                  # already out of the loop
     assert arch.STOPPED_BOOKS - other <= names
     assert "crypto_xs" not in arch.STOPPED_BOOKS                                   # Crypto taker + trend reads it
 

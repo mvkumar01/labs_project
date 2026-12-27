@@ -95,20 +95,20 @@
     {% elif active_live_tab == 'archive' %}
     {% include '_live_archive.html' %}
 
-    {% elif active_live_tab == 'crude_macd_st' %}
+    {% elif active_live_tab == 'crude_macd_st' or crude_is_mini %}
     <h1>{{ live_tabs[active_live_tab] }}</h1>
 
     {% if crude_stats.get('error') %}
       <p class="empty">Crude book unavailable ({{ crude_stats.error }}).</p>
     {% elif not crude_rows %}
       <p class="empty">No crude sessions recorded in this date range.</p>
-      <button type="button" id="crude-backfill" class="btn-secondary">Backfill from 1 June</button>
+      {% if not crude_is_mini %}<button type="button" id="crude-backfill" class="btn-secondary">Backfill from 1 June</button>{% endif %}
       <span id="crude-backfill-status" class="muted"></span>
     {% else %}
       <div class="cards">
         <div class="card"><div class="k">Net P&amp;L</div>
           <div class="v {{ 'green' if crude_stats.net_total>0 else ('red' if crude_stats.net_total<0 else '') }}">&#8377;{{ "{:,.2f}".format(crude_stats.net_total) }}</div>
-          <div class="sub-k">closed trades, after &#8377;{{ "{:,.2f}".format(crude_stats.charges_total) }} charges</div></div>
+          <div class="sub-k">closed trades, after &#8377;{{ "{:,.2f}".format(crude_stats.charges_total) }} charges{% if crude_is_mini %} and &#8377;{{ "{:,.2f}".format(crude_stats.slippage_total) }} estimated slippage{% endif %}</div></div>
         <div class="card"><div class="k">Trades</div>
           <div class="v">{{ crude_stats.trades }}</div>
           <div class="sub-k">{{ crude_stats.targets }} target / {{ crude_stats.stops }} stop over {{ crude_stats.sessions }} sessions</div></div>
@@ -129,7 +129,7 @@
       </div>
 
       <div style="display:flex;gap:10px;align-items:center;margin:12px 0">
-        <button type="button" id="crude-backfill" class="btn-secondary">Refresh backfill</button>
+        {% if not crude_is_mini %}<button type="button" id="crude-backfill" class="btn-secondary">Refresh backfill</button>{% endif %}
         <span id="crude-backfill-status" class="muted"></span>
         <span class="muted">Latest session {{ crude_stats.latest.trade_date }}: {{ crude_stats.latest.status }}
           ({{ crude_stats.latest.tradingsymbol or '&mdash;' }}), updated {{ crude_stats.latest.updated_at }}</span>
@@ -149,7 +149,7 @@
             <td>{{ t.signal_ts[11:16] }}</td>
             <td>{{ t.entry_ts[11:16] }} &rarr; {{ t.exit_ts[11:16] if t.exit_ts else 'open' }}</td>
             <td>{{ "%.0f"|format(t.entry_price) }}</td>
-            <td title="{{ 'Kite margin quote at entry' if t.margin_source == 'kite_at_entry' else 'Estimate: 31.59% of notional (Kite quote for CRUDEOIL26OCTFUT on 19 Sept 2026)' }}">
+            <td title="{{ 'Kite margin quote at entry' if t.margin_source == 'kite_at_entry' else ('Notional value; the real margin is lower' if crude_is_mini else 'Estimate: 31.59% of notional (Kite quote for CRUDEOIL26OCTFUT on 19 Sept 2026)') }}">
               {% if t.margin_rs is not none %}{{ '' if t.margin_source == 'kite_at_entry' else '~' }}&#8377;{{ "{:,.0f}".format(t.margin_rs) }}{% else %}&mdash;{% endif %}
               {% if t.notional_rs is not none %}<div class="muted" style="font-size:11px">notional &#8377;{{ "{:,.0f}".format(t.notional_rs) }}</div>{% endif %}</td>
             <td class="muted">{{ "%.2f"|format(t.stop_price) }} / {{ "%.2f"|format(t.target_price) }}</td>
@@ -170,19 +170,20 @@
 
       <h2 style="margin-top:24px">Daily history</h2>
       <table class="perf">
-        <thead><tr><th>Date</th><th>Status</th><th>Contract</th><th>Prev close</th><th>Signals</th>
-          <th>Trades</th><th>Gross &#8377;</th><th>Charges</th><th>Net &#8377;</th></tr></thead>
+        <thead><tr><th>Date</th><th>Status</th><th>Contract</th>{% if not crude_is_mini %}<th>Prev close</th>{% endif %}<th>Signals</th>
+          <th>Trades</th><th>Gross &#8377;</th><th>Charges</th>{% if crude_is_mini %}<th>Slippage</th>{% endif %}<th>Net &#8377;</th></tr></thead>
         <tbody>
         {% for r in crude_rows %}
           <tr>
             <td>{{ r.trade_date }}</td>
             <td class="{{ 'amber' if r.status == 'live' else 'muted' }}" title="{{ r.error or '' }}">{{ r.status }}</td>
             <td class="muted">{{ r.tradingsymbol or '&mdash;' }}</td>
-            <td>{{ "%.0f"|format(r.pdc) if r.pdc is not none else '&mdash;' }}</td>
+            {% if not crude_is_mini %}<td>{{ "%.0f"|format(r.pdc) if r.pdc is not none else '&mdash;' }}</td>{% endif %}
             <td>{{ r.n_signals }}</td>
             <td>{{ r.n_trades }}{% if r.open_trades %} <span class="amber">(open)</span>{% endif %}</td>
             <td>&#8377;{{ "{:,.2f}".format(r.gross_rs or 0) }}</td>
             <td class="muted">&#8377;{{ "{:,.2f}".format(r.charges_rs or 0) }}</td>
+            {% if crude_is_mini %}<td class="muted">&#8377;{{ "{:,.2f}".format(r.slippage_rs or 0) }}</td>{% endif %}
             <td class="{{ 'green' if (r.net_rs or 0)>0 else ('red' if (r.net_rs or 0)<0 else '') }}">&#8377;{{ "{:,.2f}".format(r.net_rs or 0) }}</td>
           </tr>
         {% endfor %}
