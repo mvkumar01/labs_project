@@ -307,16 +307,16 @@ def build_grid(frame: pd.DataFrame, cutoff: datetime | None = None) -> dict:
             "partial_last_day": partial, "n": n}
 
 
-def _five_minute(g: dict) -> dict:
-    """Session-anchored 5-minute bins; an incomplete trailing bin is left out."""
+def _five_minute(g: dict, tf: int = TF) -> dict:
+    """Session-anchored completed timeframe bins (five minutes by default)."""
     n = g["n"]
-    bins_per_day = -(-BARS_PER_DAY // TF)
-    key = g["day_id"] * bins_per_day + g["bar_in_day"] // TF
+    bins_per_day = -(-BARS_PER_DAY // tf)
+    key = g["day_id"] * bins_per_day + g["bar_in_day"] // tf
     change = np.ones(n, dtype=bool)
     change[1:] = key[1:] != key[:-1]
     starts = np.flatnonzero(change)
     ends = np.append(starts[1:], n)
-    if g["partial_last_day"] and starts.size and (ends[-1] - starts[-1]) < TF:
+    if g["partial_last_day"] and starts.size and (ends[-1] - starts[-1]) < tf:
         starts, ends = starts[:-1], ends[:-1]
     m = starts.size
     o, h, l, c = (np.full(m, np.nan) for _ in range(4))
@@ -335,12 +335,12 @@ def _five_minute(g: dict) -> dict:
     return {"open": o, "high": h, "low": l, "close": c, "valid": ok, "close_ts": close_ts}
 
 
-def _simulate(g: dict, i: int, stop_dist: float) -> dict:
+def _simulate(g: dict, i: int, stop_dist: float, *, target_r: float = TARGET_R) -> dict:
     """Walk one long trade entered at open[i+1] (the Tester's single-exit simulator)."""
     j0 = i + 1
     p = g["open"][j0]
     stop = p - stop_dist
-    target = p + TARGET_R * stop_dist
+    target = p + target_r * stop_dist
     day = g["day_id"][j0]
     n = g["n"]
     k, last_j, j = 0, -1, j0

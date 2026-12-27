@@ -42,6 +42,7 @@ SOURCES = {
     'gold_cci': Source('gold_cci_trades', 'GOLD', 100, short=True),
     'gold_cci_v2': Source('gold_cci_v2_trades', 'GOLD', 100, short=True),
     'crudem_combo': Source('crudem_combo_trades', 'CRUDEOILM', 10),
+    'crudem_trailing': Source('crudem_trailing_trades', 'CRUDEOILM', 10),
     'btc_rsi_roc': Source('btc_rsi_roc_trades', 'BTCUSDT', .01, short=True),
     'nifty_expiry_sale': Source('nifty_expiry_sale_trades', qty=65, short=True, group='book'),
     'nifty_tuesday_put': Source('nifty_tuesday_put_trades', qty=65),

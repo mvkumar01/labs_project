@@ -110,6 +110,7 @@ def main() -> None:
     from labs.engine.crude_macd_st_tracker import run_live as run_crude_macd_st_live
     from labs.engine.crudem_combo_tracker import run_live as run_crudem_combo_live
     from labs.engine.gold_cci_tracker import run_live as run_gold_cci_live, store_candles as store_gold_candles
+    from labs.engine.crudem_trailing_tracker import run_live as run_crudem_trailing_live
     from labs.engine.gold_cci_v2_tracker import run_live as run_gold_cci_v2_live
     from labs.engine.btc_rsi_roc_tracker import run_live as run_btc_rsi_roc_live
     from labs.engine.crypto_xs_tracker import run_live as run_crypto_xs_live
@@ -182,6 +183,7 @@ def main() -> None:
         "risk_core": None,
         "crude_macd_st": None,
         "crudem_combo": None,
+        "crudem_trailing": None,
         "gold_cci": None,
         "gold_cci_v2": None,
         "btc_rsi_roc": None,
@@ -326,6 +328,13 @@ def main() -> None:
                     last_log["crudem_combo"] = res
             except Exception as exc:
                 print(f"[paper-loop:crudem_combo] error: {type(exc).__name__}: {exc}", flush=True)
+            try:
+                res = run_crudem_trailing_live(now)
+                if res != last_log["crudem_trailing"]:
+                    print(f"[paper-loop:crudem_trailing] {now.strftime('%H:%M')} {res}", flush=True)
+                    last_log["crudem_trailing"] = res
+            except Exception as exc:
+                print(f"[paper-loop:crudem_trailing] error: {type(exc).__name__}: {exc}", flush=True)
             # MCX paper book; isolated so a Kite or data error never touches the NSE books.
             try:
                 res = run_crude_macd_st_live(now)

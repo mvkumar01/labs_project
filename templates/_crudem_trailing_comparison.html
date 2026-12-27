@@ -1,0 +1,41 @@
+<section class="formula" style="margin:16px 0;font-family:inherit" aria-label="CRUDEOILM fresh paper comparison">
+  <h2 style="margin:0 0 8px">CRUDEOILM fresh paper comparison</h2>
+  <p class="sub">From 22 December 2026 · one lot per book · identical completed candles and costs.</p>
+  {% if active_live_tab == 'crudem_combo' %}
+    <a class="btn-secondary" href="{{ url_for('labs.live_strategy', tab='crudem_trailing', date_from=date_from, date_to=date_to) }}">Trailing variant details</a>
+  {% else %}
+    <a class="btn-secondary" href="{{ url_for('labs.live_strategy', tab='crudem_combo', date_from=date_from, date_to=date_to) }}">Original combo details</a>
+  {% endif %}
+  {% if crudem_comparison.get('error') %}
+    <p class="empty">Comparison unavailable ({{ crudem_comparison.error }}).</p>
+  {% elif crudem_comparison.days %}
+    {% set a = crudem_comparison.original %}{% set b = crudem_comparison.trailing %}
+    <div style="overflow-x:auto">
+    <table class="perf">
+      <thead><tr><th>Metric</th><th>Original combo</th><th>Trailing variant</th><th>Change</th></tr></thead>
+      <tbody>
+        <tr><td>Net P&amp;L</td><td>&#8377;{{ '{:,.2f}'.format(a.net_rs) }}</td><td>&#8377;{{ '{:,.2f}'.format(b.net_rs) }}</td>
+          <td class="{{ 'green' if b.net_rs>a.net_rs else 'red' if b.net_rs<a.net_rs else 'muted' }}">&#8377;{{ '{:+,.2f}'.format(b.net_rs-a.net_rs) }}</td></tr>
+        <tr><td>Max daily drawdown</td><td>&#8377;{{ '{:,.2f}'.format(a.daily_dd) }}</td><td>&#8377;{{ '{:,.2f}'.format(b.daily_dd) }}</td>
+          <td class="{{ 'green' if b.daily_dd<a.daily_dd else 'red' if b.daily_dd>a.daily_dd else 'muted' }}">&#8377;{{ '{:+,.2f}'.format(b.daily_dd-a.daily_dd) }}</td></tr>
+        <tr><td>Max closed-trade drawdown</td><td>&#8377;{{ '{:,.2f}'.format(a.trade_dd) }}</td><td>&#8377;{{ '{:,.2f}'.format(b.trade_dd) }}</td><td>&#8377;{{ '{:+,.2f}'.format(b.trade_dd-a.trade_dd) }}</td></tr>
+        <tr><td>Net win rate</td><td>{{ '%.2f%%'|format(a.win_pct) if a.win_pct is not none else '—' }}</td><td>{{ '%.2f%%'|format(b.win_pct) if b.win_pct is not none else '—' }}</td>
+          <td>{% if a.win_pct is not none and b.win_pct is not none %}{{ '%+.2f'|format(b.win_pct-a.win_pct) }} pp{% else %}—{% endif %}</td></tr>
+        <tr><td>Wins / closed trades</td><td>{{ a.wins }} / {{ a.closed_trades }}</td><td>{{ b.wins }} / {{ b.closed_trades }}</td><td>—</td></tr>
+        <tr><td>Open positions</td><td>{{ a.open_trades }}</td><td>{{ b.open_trades }}</td><td>—</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">{{ crudem_comparison.days }} matched session{{ '' if crudem_comparison.days == 1 else 's' }} · latest {{ crudem_comparison.latest.trade_date }} ({{ crudem_comparison.latest.status }}) through {{ crudem_comparison.latest.through_ts[11:16] }} IST. P&amp;L and win rate include closed trades after charges and slippage.</p>
+    <details style="margin-top:8px"><summary>Matched daily P&amp;L</summary>
+      <div style="overflow-x:auto"><table class="perf">
+        <thead><tr><th>Session</th><th>Status</th><th>Original ₹</th><th>Trailing ₹</th><th>Difference ₹</th></tr></thead>
+        <tbody>{% for row in crudem_comparison.rows %}<tr><td>{{ row.trade_date }}</td><td>{{ row.status }}</td>
+          <td>{{ '{:,.2f}'.format(row.original.net_rs) }}</td><td>{{ '{:,.2f}'.format(row.trailing.net_rs) }}</td><td>{{ '{:+,.2f}'.format(row.delta_rs) }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </details>
+  {% else %}
+    <p class="empty">Waiting for matched paper sessions in this date range.</p>
+  {% endif %}
+  {% if crudem_comparison.pending %}<p class="note">{{ crudem_comparison.pending|length }} session{{ '' if crudem_comparison.pending|length == 1 else 's' }} awaiting matching candle coverage.</p>{% endif %}
+</section>

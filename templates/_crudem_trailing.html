@@ -1,0 +1,34 @@
+<h1>CRUDEOILM Combo · trailing (paper)</h1>
+<p class="sub">Frozen research variant · six original rules · one position of one lot (10 barrels).</p>
+<div class="formula">On long rules 593002 and 595026: 30m EMA20 − EMA50 ≥ −0.5 × ATR(14,30m); initial stop R = 1.5 × ATR(14,15m), bounded to 0.5–1.5× the original stop. Move to entry once favorable movement reaches 1.5R. At 2R, trail the running high by 0.75R. Stop changes apply after a completed minute. Original targets and the other four rules are retained.</div>
+<p class="note">Fresh-data paper book begins 22 December 2026, after the research sample. The first session is replayed from its completed candles.</p>
+{% if crudem_trailing_stats.get('error') %}
+  <p class="empty">Trailing book unavailable ({{ crudem_trailing_stats.error }}).</p>
+{% elif not crudem_trailing_rows %}
+  <p class="empty">No trailing-variant sessions recorded in this date range.</p>
+{% else %}
+  <div class="cards">
+    <div class="card"><div class="k">Net P&amp;L</div><div class="v {{ 'green' if crudem_trailing_stats.net_total>0 else 'red' if crudem_trailing_stats.net_total<0 else '' }}">&#8377;{{ '{:,.2f}'.format(crudem_trailing_stats.net_total) }}</div></div>
+    <div class="card"><div class="k">Wins / closed trades</div><div class="v">{{ crudem_trailing_stats.wins }} / {{ crudem_trailing_stats.trades }}</div><div class="sub-k">{{ crudem_trailing_stats.win_pct }}% net win rate</div></div>
+    <div class="card"><div class="k">Closed-trade drawdown</div><div class="v">&#8377;{{ '{:,.2f}'.format(crudem_trailing_stats.max_dd) }}</div></div>
+    <div class="card"><div class="k">Open positions</div><div class="v">{{ crudem_trailing_stats.open_trades|length }}</div></div>
+  </div>
+  <p class="note">Latest {{ crudem_trailing_stats.latest.trade_date }} ({{ crudem_trailing_stats.latest.status }}) through {{ (crudem_trailing_stats.latest.through_ts or '')[11:16] }} IST.</p>
+  <h2>Trailing variant trades</h2>
+  {% if crudem_trailing_trades %}
+    <div style="overflow-x:auto"><table class="perf">
+      <thead><tr><th>Date</th><th>Rule</th><th>Side</th><th>Entry → Exit</th><th>Entry price</th><th>Initial risk R</th><th>Current/final stop</th><th>Target</th><th>Exit/mark</th><th>Net ₹</th><th>Reason</th></tr></thead>
+      <tbody>{% for t in crudem_trailing_trades %}<tr>
+        <td>{{ t.trade_date }}</td><td>{{ t.cid }}</td><td>{{ t.direction }}</td><td>{{ t.entry_ts[11:16] }} → {{ t.exit_ts[11:16] if t.exit_ts else 'open' }}</td>
+        <td>{{ '%.2f'|format(t.entry_price) }}</td><td>{{ '%.2f'|format(t.stop_dist) }}</td><td>{{ '%.2f'|format(t.stop_price) }}</td><td>{{ '%.2f'|format(t.target_price) }}</td>
+        <td>{{ '%.2f'|format(t.exit_price) }}</td><td class="{{ 'green' if t.net_rs>0 else 'red' if t.net_rs<0 else '' }}">{{ '{:,.2f}'.format(t.net_rs) }}</td>
+        <td>{% if t.status == 'open' %}open{% elif t.exit_reason == 'stop' and t.cid in [593002,595026] %}{% if t.stop_price > t.entry_price %}trailing stop{% elif t.stop_price == t.entry_price %}break-even stop{% else %}stop{% endif %}{% else %}{{ t.exit_reason }}{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  {% else %}<p class="empty">No trades in this period.</p>{% endif %}
+  <h2 style="margin-top:24px">Trailing daily history</h2>
+  <div style="overflow-x:auto"><table class="perf">
+    <thead><tr><th>Date</th><th>Status</th><th>Contract</th><th>Closed / open</th><th>Wins</th><th>Net ₹</th></tr></thead>
+    <tbody>{% for r in crudem_trailing_rows %}<tr><td>{{ r.trade_date }}</td><td>{{ r.status }}</td><td>{{ r.tradingsymbol or '—' }}</td><td>{{ r.n_trades-r.open_trades }} / {{ r.open_trades }}</td><td>{{ r.wins }}</td><td>{{ '{:,.2f}'.format(r.net_rs) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+{% endif %}

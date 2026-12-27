@@ -35,6 +35,8 @@ BOOKS = {
     "theta_iron_fly": {"label": "09:20 Iron Fly", "instrument": "NIFTY options", "size": "1 lot per leg"},
     "crude_macd_st": {"label": "Crude MACD/ST", "instrument": "CRUDEOIL futures", "size": "1 lot"},
     "btc_rsi_roc": {"label": "BTC RSI/ROC short", "instrument": "BTCUSDT spot (Binance)", "size": "0.01 BTC"},
+    "crudeoilm_ma20": {"label": "CRUDEOILM EMA20", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
+    "crudeoilm_keltner": {"label": "CRUDEOILM Keltner/Star", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
     "sensex_alpha": {"label": "Sensex_alpha", "instrument": "SENSEX options", "size": "1 lot"},
 }
 
@@ -104,13 +106,13 @@ def _short_premium(conn, key: str, table: str, today: str) -> dict:
     return _card(key, daily, today, capital, "Open" if is_open else "Flat")
 
 
-def _crude(conn, today: str) -> dict:
+def _crude(conn, today: str, key: str = "crude_macd_st") -> dict:
     daily = [{"trade_date": r["trade_date"], "net": _f(r["net_rs"])} for r in _rows(
-        conn, "SELECT trade_date, net_rs FROM crude_macd_st_daily")]
-    trades = _rows(conn, "SELECT trade_date, status, net_rs, margin_rs FROM crude_macd_st_trades")
+        conn, f"SELECT trade_date, net_rs FROM {key}_daily")]
+    trades = _rows(conn, f"SELECT trade_date, status, net_rs, margin_rs FROM {key}_trades")
     capital = max((_f(t["margin_rs"]) for t in trades), default=0.0)
     held = [t for t in trades if t["status"] == "open"]
-    return _card("crude_macd_st", daily, today, capital, "Long 1 lot" if held else "Flat",
+    return _card(key, daily, today, capital, "Long 1 lot" if held else "Flat",
                  open_net=sum(_f(t["net_rs"]) for t in held))
 
 
@@ -170,6 +172,8 @@ def build_overview(conn: sqlite3.Connection, today: str | None = None, skip=None
         "theta_iron_fly": lambda: _short_premium(conn, "theta_iron_fly", "theta_iron_fly_daily", today),
         "crude_macd_st": lambda: _crude(conn, today),
         "btc_rsi_roc": lambda: _btc(conn, today),
+        "crudeoilm_ma20": lambda: _crude(conn, today, "crudeoilm_ma20"),
+        "crudeoilm_keltner": lambda: _crude(conn, today, "crudeoilm_keltner"),
         "sensex_alpha": lambda: _sensex(conn, today),
     }
     cards = []

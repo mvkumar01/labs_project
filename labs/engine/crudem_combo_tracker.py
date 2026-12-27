@@ -23,7 +23,9 @@ assumption the back test used (about Rs 80 a round trip for one lot).
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Callable
 
 import pandas as pd
 
@@ -52,17 +54,34 @@ class CrudemComboInputError(RuntimeError):
     """The contracts or candles a session needs are unavailable."""
 
 
+@dataclass(frozen=True)
+class PaperBook:
+    prefix: str
+    start: str
+    version: str
+    replay: Callable
+
+    def __post_init__(self):
+        if self.prefix not in ("crudem_combo", "crudem_trailing"):
+            raise ValueError("Unknown CRUDEOILM paper ledger")
+
+
+def _book(book: PaperBook | None = None) -> PaperBook:
+    return book or PaperBook("crudem_combo", PAPER_START, STRATEGY_VERSION, eng.replay)
+
+
 # ------------------------------------------------------------------ schema ---
-def _ensure_tables(conn: sqlite3.Connection) -> None:
+def _ensure_tables(conn: sqlite3.Connection, book: PaperBook | None = None) -> None:
+    prefix = _book(book).prefix
     mcx._ensure_tables(conn)                       # the shared minute-candle cache
     conn.executescript(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS crudem_combo_contracts (
             tradingsymbol    TEXT PRIMARY KEY,
             expiry           TEXT NOT NULL,
             instrument_token INTEGER
         );
-        CREATE TABLE IF NOT EXISTS crudem_combo_daily (
+        CREATE TABLE IF NOT EXISTS {prefix}_daily (
             trade_date       TEXT PRIMARY KEY,
             status           TEXT NOT NULL,
             tradingsymbol    TEXT,
@@ -83,7 +102,7 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
             error            TEXT,
             updated_at       TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS crudem_combo_trades (
+        CREATE TABLE IF NOT EXISTS {prefix}_trades (
             trade_date    TEXT NOT NULL,
             seq           INTEGER NOT NULL,
             cid           INTEGER NOT NULL,
@@ -109,7 +128,7 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
             bars_held     INTEGER,
             PRIMARY KEY (trade_date, seq)
         );
-        CREATE TABLE IF NOT EXISTS crudem_combo_signals (
+        CREATE TABLE IF NOT EXISTS {prefix}_signals (
             trade_date TEXT NOT NULL,
             signal_ts  TEXT NOT NULL,
             cid        INTEGER NOT NULL,
@@ -149,7 +168,8 @@ def remember_contracts(conn: sqlite3.Connection, kite=None) -> list[dict]:
     return [{"tradingsymbol": s, "expiry": e, "instrument_token": t} for s, e, t in cur.fetchall()]
 
 
-def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=None) -> tuple[pd.DataFrame, list[dict]]:
+def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=None, *,
+                  as_of_session: bool = False) -> tuple[pd.DataFrame, list[dict]]:
     """The rolled, back-adjusted 1-minute series a session is replayed on, and its roll table."""
     contracts = remember_contracts(conn, kite)
     start = session - timedelta(days=LOOKBACK_DAYS)
@@ -171,7 +191,7 @@ def session_frame(conn: sqlite3.Connection, session: date, now: datetime, kite=N
             frames.append((c["tradingsymbol"], _as_date(c["expiry"]), frame))
     if not frames:
         raise CrudemComboInputError(f"No cached {UNDERLYING} candles for {start}..{session}")
-    return eng.stitch(frames, today)
+    return eng.stitch(frames, session if as_of_session else today)
 
 
 # ------------------------------------------------------------------ ledger ---
@@ -199,25 +219,39 @@ def _priced(trades: list[dict]) -> list[dict]:
 
 
 def _persist(conn: sqlite3.Connection, trade_date: str, status: str, contract: dict | None, summary: dict,
-             trades: list[dict], signals: list[dict], error: str | None = None) -> None:
+             trades: list[dict], signals: list[dict], error: str | None = None, *, book: PaperBook | None = None,
+             rebuild: bool = False) -> bool:
+    book = _book(book)
+    prefix = book.prefix
+    if prefix == "crudem_trailing" and not rebuild:
+        # A manual replay and the always-on task can overlap. Take the write
+        # reservation before checking the watermark and never replace newer data.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(f"SELECT status,through_ts FROM {prefix}_daily WHERE trade_date=?",
+                               (trade_date,)).fetchone()
+        if current and (current[0] in ("final", "no_session") or
+                        (status == "live" and (current[1] or "") > (summary.get("through_ts") or ""))):
+            conn.rollback()
+            return False
     now = datetime.now(IST).isoformat(timespec="seconds")
     symbol = (contract or {}).get("contract") or ""
-    conn.execute("DELETE FROM crudem_combo_trades WHERE trade_date=?", (trade_date,))
+    conn.execute(f"DELETE FROM {prefix}_trades WHERE trade_date=?", (trade_date,))
     conn.executemany(
-        "INSERT INTO crudem_combo_trades (trade_date,seq,cid,direction,tradingsymbol,signal_ts,entry_ts,exit_ts,"
+        f"INSERT INTO {prefix}_trades (trade_date,seq,cid,direction,tradingsymbol,signal_ts,entry_ts,exit_ts,"
         "entry_price,exit_price,stop_price,target_price,stop_dist,r_multiple,points,qty,gross_rs,charges_rs,"
         "slippage_rs,net_rs,status,exit_reason,bars_held) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(trade_date, t["seq"], t["cid"], t["direction"], symbol, t["signal_ts"], t["entry_ts"], t["exit_ts"],
           t["entry_price"], t["exit_price"], t["stop_price"], t["target_price"], t["stop_dist"], t["r_multiple"],
           t["points"], QTY, t["gross_rs"], t["charges_rs"], t["slippage_rs"], t["net_rs"], t["status"],
           t["exit_reason"], t["bars_held"]) for t in trades])
-    conn.execute("DELETE FROM crudem_combo_signals WHERE trade_date=?", (trade_date,))
+    conn.execute(f"DELETE FROM {prefix}_signals WHERE trade_date=?", (trade_date,))
     conn.executemany(
-        "INSERT OR REPLACE INTO crudem_combo_signals (trade_date,signal_ts,cid,outcome,blocked_by) VALUES (?,?,?,?,?)",
+        f"INSERT OR REPLACE INTO {prefix}_signals (trade_date,signal_ts,cid,outcome,blocked_by) VALUES (?,?,?,?,?)",
         [(trade_date, str(s["signal_ts"]), s["cid"], s["outcome"], s.get("blocked_by")) for s in signals])
     closed = [t for t in trades if t["status"] == "closed"]
     conn.execute(
-        "INSERT OR REPLACE INTO crudem_combo_daily (trade_date,status,tradingsymbol,expiry,valid_bars,n_signals,"
+        f"INSERT OR REPLACE INTO {prefix}_daily (trade_date,status,tradingsymbol,expiry,valid_bars,n_signals,"
         "n_trades,open_trades,wins,gross_rs,charges_rs,slippage_rs,net_rs,qty,roll_adjustment,through_ts,"
         "strategy_version,error,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (trade_date, status, symbol or None, (contract or {}).get("expiry"), summary.get("valid_bars"),
@@ -225,14 +259,16 @@ def _persist(conn: sqlite3.Connection, trade_date: str, status: str, contract: d
          sum(t["net_rs"] > 0 for t in closed), round(sum(t["gross_rs"] for t in closed), 2),
          round(sum(t["charges_rs"] for t in closed), 2), round(sum(t["slippage_rs"] for t in closed), 2),
          round(sum(t["net_rs"] for t in closed), 2), QTY, (contract or {}).get("adjustment"),
-         summary.get("through_ts"), STRATEGY_VERSION, error, now))
+         summary.get("through_ts"), book.version, error, now))
     conn.commit()
+    return True
 
 
 # --------------------------------------------------------------------- run ---
 def run_day(trade_date: str | None = None, *, kite=None, now: datetime | None = None, rebuild: bool = False,
-            connection: sqlite3.Connection | None = None) -> dict:
+            connection: sqlite3.Connection | None = None, book: PaperBook | None = None) -> dict:
     """Replay one session (to the last completed minute, for today) and store it. Idempotent."""
+    book = _book(book)
     now = mcx._to_ist_naive(now or datetime.now(IST))
     session = date.fromisoformat(trade_date) if trade_date else now.date()
     trade_date = session.isoformat()
@@ -240,28 +276,29 @@ def run_day(trade_date: str | None = None, *, kite=None, now: datetime | None = 
         return {"trade_date": trade_date, "status": "weekend"}
     if session > now.date():
         return {"trade_date": trade_date, "status": "future"}
-    if trade_date < PAPER_START:
+    if trade_date < book.start:
         return {"trade_date": trade_date, "status": "before_start"}
     own = connection is None
     conn = connection or get_conn()
-    _ensure_tables(conn)
+    _ensure_tables(conn, book)
     try:
-        row = conn.execute("SELECT status FROM crudem_combo_daily WHERE trade_date=?", (trade_date,)).fetchone()
+        row = conn.execute(f"SELECT status FROM {book.prefix}_daily WHERE trade_date=?", (trade_date,)).fetchone()
         if row and row[0] in ("final", "no_session") and not rebuild:
             return {"trade_date": trade_date, "status": row[0], "skipped": True}
         if kite is None:
             from auth.session_manager import get_kite
             kite = get_kite()
-        frame, rolls = session_frame(conn, session, now, kite)
+        frame, rolls = session_frame(conn, session, now, kite, as_of_session=book.prefix == "crudem_trailing")
         in_progress = session == now.date() and now.time() < FINAL_AFTER
         cutoff = now.replace(second=0, microsecond=0) if in_progress else None
         frame = frame[frame["ts"].dt.date <= session]
         contract = next((r for r in rolls if r["first"] <= trade_date <= r["last"]), rolls[-1] if rolls else None)
         if frame[frame["ts"].dt.date == session].empty:
             status = "live" if in_progress else "no_session"
-            _persist(conn, trade_date, status, contract, {}, [], [])
+            if not _persist(conn, trade_date, status, contract, {}, [], [], book=book, rebuild=rebuild):
+                return {"trade_date": trade_date, "status": "newer_record", "skipped": True}
             return {"trade_date": trade_date, "status": status, "n_trades": 0}
-        out = eng.replay(frame, PAPER_START, cutoff)
+        out = book.replay(frame, book.start, cutoff)
         g = out["grid"]
         day_idx = int(next(k for k, d in enumerate(g["days"]) if d == session))
         known = g["ts"][:g["n_known"]]
@@ -270,7 +307,8 @@ def run_day(trade_date: str | None = None, *, kite=None, now: datetime | None = 
         trades = _priced([t for t in out["trades"] if t["trade_date"] == trade_date])
         signals = [s for s in out["signals"] if s["signal_ts"].date() == session]
         status = "live" if in_progress else "final"
-        _persist(conn, trade_date, status, contract, summary, trades, signals)
+        if not _persist(conn, trade_date, status, contract, summary, trades, signals, book=book, rebuild=rebuild):
+            return {"trade_date": trade_date, "status": "newer_record", "skipped": True}
         closed = [t for t in trades if t["status"] == "closed"]
         return {"trade_date": trade_date, "status": status, "tradingsymbol": (contract or {}).get("contract"),
                 "n_trades": len(trades), "open": len(trades) - len(closed), "signals": len(signals),
@@ -280,36 +318,38 @@ def run_day(trade_date: str | None = None, *, kite=None, now: datetime | None = 
             conn.close()
 
 
-def run_live(now: datetime | None = None) -> dict:
+def run_live(now: datetime | None = None, *, book: PaperBook | None = None) -> dict:
     """The paper loop's entry point: freeze earlier sessions left 'live', then replay today."""
+    book = _book(book)
     now = now or datetime.now(IST)
     today = mcx._to_ist_naive(now).date().isoformat()
     conn = get_conn()
-    _ensure_tables(conn)
+    _ensure_tables(conn, book)
     try:
         stale = [r[0] for r in conn.execute(
-            "SELECT trade_date FROM crudem_combo_daily WHERE status='live' AND trade_date<? ORDER BY trade_date",
+            f"SELECT trade_date FROM {book.prefix}_daily WHERE status='live' AND trade_date<? ORDER BY trade_date",
             (today,))]
     finally:
         conn.close()
     for session in stale:
-        run_day(session, now=now)
-    result = run_day(today, now=now)
+        run_day(session, now=now, book=book)
+    result = run_day(today, now=now, book=book)
     return {**result, "frozen": stale} if stale else result
 
 
-def run_backfill(*, start_date: str = PAPER_START, end_date: str | None = None, limit: int = 10,
-                 rebuild: bool = False) -> dict:
+def run_backfill(*, start_date: str | None = None, end_date: str | None = None, limit: int = 10,
+                 rebuild: bool = False, book: PaperBook | None = None) -> dict:
     """Replay sessions from the book's start that have no final row yet (oldest first)."""
+    book = _book(book)
     now = datetime.now(IST)
     today = mcx._to_ist_naive(now).date()
-    first = max(date.fromisoformat(start_date), date.fromisoformat(PAPER_START))
+    first = max(date.fromisoformat(start_date or book.start), date.fromisoformat(book.start))
     last = min(date.fromisoformat(end_date) if end_date else today, today)
     conn = get_conn()
-    _ensure_tables(conn)
+    _ensure_tables(conn, book)
     try:
         done = {r[0] for r in conn.execute(
-            "SELECT trade_date FROM crudem_combo_daily WHERE status IN ('final','no_session')")}
+            f"SELECT trade_date FROM {book.prefix}_daily WHERE status IN ('final','no_session')")}
     finally:
         conn.close()
     sessions = [first + timedelta(days=k) for k in range((last - first).days + 1)]
@@ -317,7 +357,7 @@ def run_backfill(*, start_date: str = PAPER_START, end_date: str | None = None, 
     completed, errors = [], {}
     for session in pending[:max(1, min(int(limit), 30))]:
         try:
-            completed.append(run_day(session, now=now, rebuild=rebuild))
+            completed.append(run_day(session, now=now, rebuild=rebuild, book=book))
         except Exception as exc:                                  # noqa: BLE001
             errors[session] = f"{type(exc).__name__}: {exc}"
     return {"done": completed, "errors": errors, "remaining": max(0, len(pending) - len(completed) - len(errors))}
@@ -358,23 +398,25 @@ def dry_run_data(limit: int | None = None, *, date_clause: str = "", date_params
             "avg_slip": sum(slips) / len(slips) if slips else None, "slip_n": len(slips)}
 
 
-def tab_data(conn: sqlite3.Connection, date_clause: str = "", date_params=()) -> tuple:
+def tab_data(conn: sqlite3.Connection, date_clause: str = "", date_params=(), *, book: PaperBook | None = None) -> tuple:
     """(daily rows, trades, stats) for the /labs/live tab, newest first."""
+    book = _book(book)
+    prefix = book.prefix
     cur = conn.execute(
         "SELECT trade_date,status,tradingsymbol,expiry,valid_bars,n_signals,n_trades,open_trades,wins,gross_rs,"
-        "charges_rs,slippage_rs,net_rs,qty,roll_adjustment,through_ts,error,updated_at FROM crudem_combo_daily "
+        f"charges_rs,slippage_rs,net_rs,qty,roll_adjustment,through_ts,error,updated_at FROM {prefix}_daily "
         f"WHERE 1=1 {date_clause} ORDER BY trade_date DESC LIMIT 400", tuple(date_params))
     cols = [c[0] for c in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     cur = conn.execute(
         "SELECT trade_date,seq,cid,direction,tradingsymbol,signal_ts,entry_ts,exit_ts,entry_price,exit_price,"
         "stop_price,target_price,stop_dist,r_multiple,points,gross_rs,charges_rs,slippage_rs,net_rs,status,"
-        f"exit_reason,bars_held FROM crudem_combo_trades WHERE 1=1 {date_clause} "
+        f"exit_reason,bars_held FROM {prefix}_trades WHERE 1=1 {date_clause} "
         "ORDER BY trade_date DESC, seq DESC LIMIT 600", tuple(date_params))
     cols = [c[0] for c in cur.description]
     trades = [dict(zip(cols, r)) for r in cur.fetchall()]
     cur = conn.execute(
-        f"SELECT outcome, COUNT(*) FROM crudem_combo_signals WHERE 1=1 {date_clause} GROUP BY outcome",
+        f"SELECT outcome, COUNT(*) FROM {prefix}_signals WHERE 1=1 {date_clause} GROUP BY outcome",
         tuple(date_params))
     outcomes = dict(cur.fetchall())
     if not rows:
@@ -410,7 +452,8 @@ def tab_data(conn: sqlite3.Connection, date_clause: str = "", date_params=()) ->
         "max_dd": round(max_dd, 2),
         "worst_day": round(min((float(r["net_rs"] or 0) for r in days), default=0.0), 2),
         "by_member": sorted(by_member.values(), key=lambda b: order.index(b["cid"])),
-        "outcomes": outcomes, "paper_start": PAPER_START, "lots": LOTS, "dry": dry_run_data(date_clause=date_clause, date_params=date_params),
+        "outcomes": outcomes, "paper_start": book.start, "lots": LOTS,
+        "dry": dry_run_data(date_clause=date_clause, date_params=date_params) if prefix == "crudem_combo" else None,
         "first_date": rows[-1]["trade_date"], "last_date": rows[0]["trade_date"], "latest": rows[0],
     }
     return rows, trades, stats

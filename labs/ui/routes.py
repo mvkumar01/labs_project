@@ -429,6 +429,7 @@ LIVE_TABS = {
     "crypto_xs_trend": "Crypto trend · BTC/ETH",
     "crypto_xs_combo": "Crypto taker + trend",
     "crudem_combo": "CRUDEOILM Combo (6 rules)",
+    "crudem_trailing": "CRUDEOILM Combo · trailing (paper)",
     "gold_cci": "GOLD CCI short",
     "gold_cci_v2": "Gold CCI V2 · 3%",
 }
@@ -455,6 +456,8 @@ def live_strategy():
     crude_rows, crude_trades, crude_stats = [], [], {}
     btc_rows, btc_trades, btc_stats = [], [], {}
     crudem_combo_rows, crudem_combo_trades, crudem_combo_stats = [], [], {}
+    crudem_comparison = {}
+    crudem_trailing_rows, crudem_trailing_trades, crudem_trailing_stats = [], [], {}
     gold_cci_rows, gold_cci_trades, gold_cci_stats = [], [], {}
     gold_cci_v2_rows = []
     proposer_px_rows, proposer_px_trades, proposer_px_stats = [], [], {}
@@ -1386,6 +1389,18 @@ def live_strategy():
                 if "no such table" not in str(exc):
                     crudem_combo_stats = {"error": str(exc)}
 
+        if active_live_tab in ("crudem_combo", "crudem_trailing"):
+            try:
+                from labs.engine.crudem_trailing_tracker import comparison_data, tab_data as trailing_tab_data
+                crudem_comparison = comparison_data(conn, date_clause, date_params)
+                if active_live_tab == "crudem_trailing":
+                    crudem_trailing_rows, crudem_trailing_trades, crudem_trailing_stats = trailing_tab_data(
+                        conn, date_clause, date_params)
+            except Exception as exc:
+                if "no such table" not in str(exc):
+                    crudem_trailing_stats = {"error": str(exc)}
+                    crudem_comparison = {"error": str(exc)}
+
         # BTCUSDT RSI/ROC short (paper, 24/7): its own ledger and tab.
         if active_live_tab == "btc_rsi_roc":
             try:
@@ -1586,6 +1601,10 @@ def live_strategy():
         crudem_combo_rows=crudem_combo_rows,
         crudem_combo_trades=crudem_combo_trades,
         crudem_combo_stats=crudem_combo_stats,
+        crudem_comparison=crudem_comparison,
+        crudem_trailing_rows=crudem_trailing_rows,
+        crudem_trailing_trades=crudem_trailing_trades,
+        crudem_trailing_stats=crudem_trailing_stats,
         gold_cci_rows=gold_cci_rows,
         gold_cci_trades=gold_cci_trades,
         gold_cci_stats=gold_cci_stats,
@@ -2210,6 +2229,19 @@ def gold_cci_backfill():
             limit=limit,
             rebuild=request.args.get("rebuild", "0") == "1",
         ))
+    except Exception as exc:
+        return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
+
+
+@labs_bp.route("/api/crudem_trailing/backfill", methods=["POST"])
+def crudem_trailing_backfill():
+    from labs.engine.crudem_trailing_tracker import PAPER_START, run_backfill
+    try:
+        limit = min(max(int(request.args.get("limit", 5)), 1), 30)
+        return jsonify(run_backfill(start_date=request.args.get("start", PAPER_START),
+                                    end_date=request.args.get("end"), limit=limit))
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
 
