@@ -5,11 +5,15 @@ Run at 15:40 IST daily (PA scheduled task).
 1. Writes daily_summary rows for all active/paused bots.
 2. Compresses today's raw CSVs into data/archive/YYYY-MM-DD.tar.gz.
 3. Deletes raw CSVs older than KEEP_DAYS days from data/live/.
+4. Compresses today's shared option CSVs, then those of days an earlier run missed.
+
+A step that fails is reported and the others still run; the task then ends with return code 1.
 """
 import sys
 import tarfile
+import traceback
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -23,6 +27,7 @@ from storage.db import get_conn, init_db
 
 IST      = pytz.timezone("Asia/Kolkata")
 KEEP_DAYS = 7
+CATCHUP_DAYS = 3      # missed days compressed per run: a day is ~55 MB of CSV and this machine is shared with the bots
 
 
 # ── Daily summary ────────────────────────────────────────────────────────────
@@ -97,6 +102,40 @@ def archive_today(trade_date: str) -> Path | None:
 
 # ── Archive shared market CSVs → ZSTD Parquet ────────────────────────────────
 
+def _archive_options_csv(csv_path: Path, archive_day: Path) -> None:
+    """Write one options CSV as ZSTD Parquet, check it, then remove the CSV."""
+    df = pd.read_csv(csv_path, parse_dates=["timestamp"])
+    out_path = archive_day / csv_path.name.replace(".csv", ".parquet.zst")
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    compression = {
+        column: {"type": "zstd", "args": {"level": 3}}
+        for column in df.columns
+    }
+    df.to_parquet(
+        tmp_path,
+        engine="fastparquet",
+        compression=compression,
+        index=False,
+    )
+    # Never delete the only copy until the archive can be read back and its
+    # row count agrees with the source CSV.
+    verified = pd.read_parquet(tmp_path, columns=["timestamp"])
+    if len(verified) != len(df):
+        raise RuntimeError(
+            f"Archive row-count mismatch for {csv_path}: "
+            f"CSV={len(df)} parquet={len(verified)}"
+        )
+    tmp_path.replace(out_path)
+    csv_path.unlink()
+
+
+def _existing_archives(day: str, csv_name: str) -> list[Path]:
+    """The archives already written for one options CSV, in any format used so far."""
+    stem = csv_name.removesuffix(".csv")
+    paths = [SHARED_ARCHIVE_DIR / day / f"{stem}{ext}" for ext in (".parquet.zst", ".parquet.gz", ".parquet")]
+    return [path for path in paths if path.is_file() and path.stat().st_size > 0]
+
+
 def archive_shared_market(trade_date: str) -> int:
     """
     Converts each {UNDERLYING}_options_1min.csv in SHARED_LIVE_DIR/<trade_date>/
@@ -113,29 +152,7 @@ def archive_shared_market(trade_date: str) -> int:
 
     count = 0
     for csv_path in sorted(day_dir.glob("*_options_1min.csv")):
-        df = pd.read_csv(csv_path, parse_dates=["timestamp"])
-        out_path = archive_day / csv_path.name.replace(".csv", ".parquet.zst")
-        tmp_path = out_path.with_name(out_path.name + ".tmp")
-        compression = {
-            column: {"type": "zstd", "args": {"level": 3}}
-            for column in df.columns
-        }
-        df.to_parquet(
-            tmp_path,
-            engine="fastparquet",
-            compression=compression,
-            index=False,
-        )
-        # Never delete the only copy until the archive can be read back and its
-        # row count agrees with the source CSV.
-        verified = pd.read_parquet(tmp_path, columns=["timestamp"])
-        if len(verified) != len(df):
-            raise RuntimeError(
-                f"Archive row-count mismatch for {csv_path}: "
-                f"CSV={len(df)} parquet={len(verified)}"
-            )
-        tmp_path.replace(out_path)
-        csv_path.unlink()
+        _archive_options_csv(csv_path, archive_day)
         count += 1
 
     if count:
@@ -146,6 +163,46 @@ def archive_shared_market(trade_date: str) -> int:
             pass
         print(f"[eod] Archived {count} shared market files → {archive_day}")
     return count
+
+
+def archive_missed_shared_market(trade_date: str, max_days: int = CATCHUP_DAYS) -> int:
+    """Compress option CSVs that an earlier run left behind.  Returns number of files archived.
+
+    Only days before trade_date, oldest first, at most max_days per run.  A CSV that already has an archive is
+    left for purge_old_shared_market: an existing archive is never overwritten.  A file that cannot be archived
+    keeps its CSV and does not stop the others.
+    """
+    if not SHARED_LIVE_DIR.exists():
+        return 0
+    today = date.fromisoformat(trade_date)
+    files = days = failed = 0
+    for day_dir in sorted(SHARED_LIVE_DIR.iterdir()):
+        if days >= max_days:
+            break
+        try:
+            if not day_dir.is_dir() or date.fromisoformat(day_dir.name) >= today:
+                continue
+        except ValueError:
+            continue
+        done = 0
+        for csv_path in sorted(day_dir.glob("*_options_1min.csv")):
+            if _existing_archives(day_dir.name, csv_path.name):
+                continue
+            archive_day = SHARED_ARCHIVE_DIR / day_dir.name
+            try:
+                archive_day.mkdir(parents=True, exist_ok=True)
+                _archive_options_csv(csv_path, archive_day)
+                done += 1
+            except Exception as exc:
+                failed += 1
+                print(f"[eod] Catch-up could not archive {csv_path}; CSV kept: {type(exc).__name__}: {exc}")
+        if done:
+            days += 1
+            files += done
+            print(f"[eod] Catch-up: archived {done} missed files for {day_dir.name}.")
+    if failed:
+        raise RuntimeError(f"Catch-up left {failed} files unarchived")
+    return files
 
 
 # ── Purge old shared market date dirs ────────────────────────────────────────
@@ -160,19 +217,12 @@ def purge_old_shared_market(keep_days: int = KEEP_DAYS) -> int:
         if not day_dir.is_dir():
             continue
         try:
-            from datetime import date
             dir_date = date.fromisoformat(day_dir.name)
         except ValueError:
             continue
         if dir_date < cutoff:
             for f in day_dir.glob("*.csv"):
-                archive_stem = f.name.removesuffix(".csv")
-                archive_files = [
-                    SHARED_ARCHIVE_DIR / day_dir.name / f"{archive_stem}.parquet.zst",
-                    SHARED_ARCHIVE_DIR / day_dir.name / f"{archive_stem}.parquet.gz",
-                    SHARED_ARCHIVE_DIR / day_dir.name / f"{archive_stem}.parquet",
-                ]
-                if any(path.is_file() and path.stat().st_size > 0 for path in archive_files):
+                if _existing_archives(day_dir.name, f.name):
                     f.unlink()
                 else:
                     print(
@@ -200,7 +250,6 @@ def purge_old_files(keep_days: int = KEEP_DAYS) -> int:
         if len(parts) < 1:
             continue
         try:
-            from datetime import date
             file_date = date.fromisoformat(parts[0])
         except ValueError:
             continue
@@ -214,12 +263,8 @@ def purge_old_files(keep_days: int = KEEP_DAYS) -> int:
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-def run():
+def _summaries(trade_date: str) -> None:
     init_db()
-    now        = datetime.now(IST)
-    trade_date = now.strftime("%Y-%m-%d")
-    print(f"[eod] Starting maintenance for {trade_date}")
-
     conn = get_conn()
     try:
         with conn:
@@ -228,12 +273,32 @@ def run():
     finally:
         conn.close()
 
-    archive_today(trade_date)
-    purge_old_files()
-    archive_shared_market(trade_date)
-    purge_old_shared_market()
-    print("[eod] Done.")
+
+def run() -> int:
+    """Run every step; returns 0, or 1 when a step failed."""
+    trade_date = datetime.now(IST).strftime("%Y-%m-%d")
+    print(f"[eod] Starting maintenance for {trade_date}")
+    failed = []
+
+    def step(name: str, work, *args) -> bool:
+        # On 28 Oct 2026 a locked database stopped the summaries, and with them the archiving of that day.
+        try:
+            work(*args)
+            return True
+        except Exception:
+            failed.append(name)
+            print(f"[eod] FAILED: {name}\n{traceback.format_exc()}")
+            return False
+
+    step("daily summaries", _summaries, trade_date)
+    if step("spot archive", archive_today, trade_date):
+        step("spot purge", purge_old_files)   # deletes without looking for an archive, so only after a good one
+    step("shared market archive", archive_shared_market, trade_date)
+    step("shared market catch-up", archive_missed_shared_market, trade_date)
+    step("shared market purge", purge_old_shared_market)
+    print(f"[eod] Done, with failures: {', '.join(failed)}." if failed else "[eod] Done.")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    run()
+    sys.exit(run())

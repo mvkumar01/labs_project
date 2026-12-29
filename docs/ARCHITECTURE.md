@@ -193,7 +193,7 @@ app.py / labs/ui  (Flask dashboards)
 | 256994 | `pa_paper_tracker_loop.py` | paper trackers loop |
 
 Web app: `labs-mvkumar01.pythonanywhere.com` (reload after code changes).
-`eod_maintenance.py` tars the day's spot CSVs into `data/archive/`.
+`eod_maintenance.py` tars the day's spot CSVs into `data/archive/`. It also compresses the day's shared option CSVs, plus up to three days an earlier run missed; one failed step no longer stops the others.
 
 ---
 
