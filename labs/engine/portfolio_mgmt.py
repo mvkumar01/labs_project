@@ -504,6 +504,40 @@ def summary(rows: list[dict]) -> dict:
     return out
 
 
+def capital_table(rows: list[dict]) -> dict:
+    """Starting capital, capital now and one line per calendar month of expiry, from one book's rows over its whole life.
+    The month nets add up to summary(rows)["net_rs"] and the fund to its fund_rs: a traded week counts once, in the month
+    of its first settled expiry. Months without a closed trade stay in with zero so the run of capital has no gap."""
+    closed = sorted((r for r in rows if r["status"] == "closed"), key=lambda r: r["expiry"])
+    by, weeks = {}, set()
+    for r in closed:
+        m = by.setdefault(r["expiry"][:7], {"events": 0, "replayed_rs": 0.0, "forward_rs": 0.0, "kinds": set(), "fund_rs": 0.0})
+        kind = "forward" if r["period"] == "forward" else "replayed"
+        m["events"] += 1
+        m["kinds"].add(kind)
+        m[f"{kind}_rs"] += float(r["net_rs"])
+        week = date.fromisoformat(r["expiry"]).isocalendar()[:2]
+        if week not in weeks:
+            weeks.add(week)
+            m["fund_rs"] += FUND_WEEK
+    months, net, fund = [], 0.0, 0.0
+    if closed:
+        first, last = closed[0]["expiry"], closed[-1]["expiry"]
+        y, mo = int(first[:4]), int(first[5:7])
+        while f"{y:04d}-{mo:02d}" <= last[:7]:
+            m = by.get(f"{y:04d}-{mo:02d}") or {"events": 0, "replayed_rs": 0.0, "forward_rs": 0.0, "kinds": set(), "fund_rs": 0.0}
+            pnl = m["replayed_rs"] + m["forward_rs"]
+            net, fund = net + pnl, fund + m["fund_rs"]
+            kind = "mixed" if len(m["kinds"]) > 1 else next(iter(m["kinds"]), "none")
+            months.append({**m, "month": date(y, mo, 1).strftime("%b %Y"), "kind": kind, "net_rs": pnl, "pct": pnl / CAPITAL * 100,
+                           "capital": CAPITAL + net, "capital_fund": CAPITAL + net + fund})
+            y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
+    return {"start": CAPITAL, "now": CAPITAL + net, "net_rs": net, "pct": net / CAPITAL * 100, "fund_rs": fund,
+            "now_fund": CAPITAL + net + fund, "replayed_rs": sum(m["replayed_rs"] for m in months),
+            "forward_rs": sum(m["forward_rs"] for m in months),
+            "forward_events": sum(1 for r in closed if r["period"] == "forward"), "months": months}
+
+
 def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=(), book: str | None = None) -> dict:
     """One book's tab (/labs/live?tab=pm_<book>), or all three when `book` is None."""
     ensure_tables(conn)
@@ -513,16 +547,21 @@ def tab_stats(conn: sqlite3.Connection, date_clause: str = "", date_params=(), b
                        "ORDER BY expiry DESC, und, book", (*picked, *date_params))
     cols = [c[0] for c in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    life = rows                                                       # the capital table ignores the page's date filter
+    if clause.strip():
+        cur = conn.execute("SELECT expiry, book, status, period, net_rs FROM portfolio_mgmt_events "
+                           f"WHERE book IN ({','.join('?' * len(picked))})", picked)
+        life = [dict(zip(("expiry", "book", "status", "period", "net_rs"), r)) for r in cur.fetchall()]
     books = {}
     for b, cfg in ((b, BOOKS[b]) for b in picked):
         sel = [r for r in rows if r["book"] == b]
         books[b] = {**cfg, **{p: summary([r for r in sel if r["period"] == p]) for p in ("backtest", "backfill", "forward")},
-                    "all": summary(sel), "open": open_rows(conn, b)}
+                    "all": summary(sel), "capital_table": capital_table([r for r in life if r["book"] == b]), "open": open_rows(conn, b)}
     by_event = {}
     for r in rows:
         by_event.setdefault((r["expiry"], r["und"]), {})[r["book"]] = r
     events = [{"expiry": e, "und": u, "entry_date": next(iter(v.values()))["entry_date"],
                "period": next(iter(v.values()))["period"], **{b: v.get(b) for b in picked}}
               for (e, u), v in sorted(by_event.items(), reverse=True)]
-    return {"books": books, "book": book if book in BOOKS else None, "events": events, "sources": SOURCES, "forward_from": FORWARD_FROM,
+    return {"books": books, "book": book if book in BOOKS else None, "events": events, "filtered": bool(clause.strip()), "sources": SOURCES, "forward_from": FORWARD_FROM,
             "bidask_from": BIDASK_FROM, "backfill_from": BACKFILL_FROM, "fund_week": FUND_WEEK, "capital": CAPITAL}

@@ -245,3 +245,55 @@ def test_open_low275_shows_the_booking_the_evening_before_expiry(market, tmp_pat
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
     assert "profit booked 2026-06-01" in env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=pm.tab_stats(conn, book="low275"))
     conn.close()
+
+
+def _render(stats):
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
+    return env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=stats)
+
+
+def _row(expiry, net, period="backfill", status="closed", und="NIFTY", book="low"):
+    return {"und": und, "expiry": expiry, "book": book, "entry_date": expiry, "status": status, "period": period, "net_rs": net,
+            "reason": "gate" if status == "skipped" else None, "call_strike": 1, "put_strike": 1, "call_in": 1, "put_in": 1,
+            "call_wing": 1, "put_wing": 1, "call_wing_in": 1, "put_wing_in": 1, "credit": 1, "settle": 0, "close_exit": 1}
+
+
+CAP_ROWS = [_row("2026-06-30", 1000.4), _row("2026-07-02", -300.3, und="SENSEX"),          # one week over two months
+            _row("2026-08-04", None, status="skipped"), _row("2026-09-01", -5000.0),
+            _row("2026-12-01", 200.0), _row("2026-12-08", 50.0, "forward"), _row("2027-01-05", 70.0, "forward")]
+
+
+def test_capital_table_adds_up_to_the_summary():
+    c, s = pm.capital_table(CAP_ROWS), pm.summary(CAP_ROWS)
+    assert c["start"] == pm.CAPITAL and c["now"] == pytest.approx(pm.CAPITAL + s["net_rs"])
+    assert sum(m["net_rs"] for m in c["months"]) == pytest.approx(s["net_rs"]) and c["pct"] == pytest.approx(s["pct_capital"])
+    assert sum(m["fund_rs"] for m in c["months"]) == pytest.approx(s["fund_rs"]) and c["now_fund"] == pytest.approx(c["now"] + s["fund_rs"])
+    assert c["replayed_rs"] + c["forward_rs"] == pytest.approx(s["net_rs"]) and c["forward_rs"] == pytest.approx(120.0)
+    m = {x["month"]: x for x in c["months"]}
+    assert list(m) == ["Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026", "Oct 2026", "Nov 2026", "Dec 2026", "Jan 2027"]
+    assert [x["kind"] for x in c["months"]] == ["replayed", "replayed", "none", "replayed", "none", "none", "mixed", "forward"]
+    assert m["Jun 2026"]["fund_rs"] == pytest.approx(pm.FUND_WEEK) and m["Jul 2026"]["fund_rs"] == 0   # the week counts once
+    assert (m["Dec 2026"]["replayed_rs"], m["Dec 2026"]["forward_rs"]) == (200.0, 50.0)
+    assert m["Aug 2026"]["capital"] == m["Jul 2026"]["capital"] and c["months"][-1]["capital"] == pytest.approx(c["now"])
+
+
+def test_capital_table_without_trades():
+    c = pm.capital_table([_row("2026-08-04", None, status="skipped")])
+    assert c["months"] == [] and c["now"] == c["now_fund"] == pm.CAPITAL
+
+
+@pytest.mark.parametrize("book", list(pm.BOOKS))
+def test_capital_table_on_the_page_ignores_the_date_filter(tmp_path, book):
+    conn = sqlite3.connect(tmp_path / "labs.db")
+    pm.ensure_tables(conn)
+    pm._persist(conn, [{c: {**r, "book": b}.get(c) for c in pm.COLUMNS} for r in CAP_ROWS for b in pm.BOOKS])
+    whole = pm.tab_stats(conn, book=book)
+    some = pm.tab_stats(conn, " AND trade_date >= ?", ("2026-12-01",), book=book)
+    assert some["books"][book]["capital_table"] == whole["books"][book]["capital_table"]
+    assert some["books"][book]["all"]["events"] == 3 and whole["books"][book]["all"]["events"] == 6
+    html, cut = _render(whole), _render(some)
+    for h in (html, cut):
+        assert h.index("Capital, month by month") < h.index("Results by period") < h.index("&middot; events")
+        assert "&#8377;9,996,020" in h and "-&#8377;3,980" in h and "part back-filled, part forward" in h
+    assert "will not match the filtered figures" in cut and "will not match the filtered figures" not in html
+    conn.close()

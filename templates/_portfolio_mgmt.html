@@ -5,6 +5,11 @@
       #portfolio-mgmt-view .perf { width:max-content; min-width:100%; }
       #portfolio-mgmt-view .perf td, #portfolio-mgmt-view .perf th { white-space:nowrap; }
       #portfolio-mgmt-view .backfill-note { border-left:4px solid #d97706; padding:10px 14px; margin:12px 0; background:rgba(217,119,6,.08); }
+      #portfolio-mgmt-view .cap-table { max-width:760px; }
+      #portfolio-mgmt-view .cap-table td small { display:block; font-size:11px; }
+      #portfolio-mgmt-view .cap-table .cap-row td { font-weight:600; }
+      #portfolio-mgmt-view .cap-table .cap-row small { font-weight:400; }
+      @media (max-width:600px) { #portfolio-mgmt-view .cap-table .perf td, #portfolio-mgmt-view .cap-table .perf th { padding:6px; font-size:12px; } }
     </style>
     {% set pm = portfolio_mgmt_stats or {} %}
     {% set one = pm.books[pm.book] if pm.book and pm.books else none %}
@@ -35,6 +40,29 @@
       not independent evidence; only the forward rows are.{% else %}The books were picked on NIFTY
       2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.{% endif %}
     </div>
+    {% macro rs(v) %}{{ '-' if v <= -0.5 else '' }}&#8377;{{ "{:,.0f}".format(v|abs) }}{% endmacro %}
+    {% macro tone(v) %}{{ 'green' if v > 0 else ('red' if v < 0 else '') }}{% endmacro %}
+    {% set began = '4 Jan 2027' if pm.book == 'low275' else '4 Dec 2026' %}
+    {% for b, bk in pm.books.items() %}{% set c = bk.capital_table %}{% if c %}
+    <h2 id="pm-capital-{{ b }}" style="margin-top:24px">Capital, month by month{% if not one %} &middot; {{ bk.title }}{% endif %}</h2>
+    <p>Started with <strong>&#8377;1 Cr</strong>; now <strong>{{ rs(c.now) }}</strong> on paper ({{ "%+.2f"|format(c.pct) }}%).</p>
+    <p class="note" style="margin-top:0">Options only, after charges, by expiry date. Closed trades only.
+      Of the {{ rs(c.net_rs) }} change, <strong>{{ rs(c.replayed_rs) }} is back-filled</strong> (worked out afterwards on old prices, never earned) and
+      <strong>{% if c.forward_events %}{{ rs(c.forward_rs) }} is from the forward paper test{% else %}nothing yet is from the forward paper test{% endif %}</strong>{% if one %}, which takes entries from {{ began }}{% endif %}.
+      {% if pm.filtered %}<strong class="amber">The date filter does not change this table: it always covers the book's whole life, so it will not match the filtered figures below.</strong>{% else %}This table always covers the book's whole life; the date filter does not change it.{% endif %}</p>
+    <div class="x-table cap-table"><table class="perf"><thead><tr><th>Month</th><th>P&amp;L &#8377;</th><th>Capital at<br>month end &#8377;</th>
+      <th>Fund &#8377;<br>(assumed)</th><th>Capital<br>with fund &#8377;</th></tr></thead><tbody>
+      <tr class="cap-row"><td>Started with<small class="muted">&#8377;1 Cr</small></td><td></td><td>{{ rs(c.start) }}</td><td></td><td>{{ rs(c.start) }}</td></tr>
+      {% for m in c.months %}<tr><td>{{ m.month }}<small class="{{ 'amber' if m.kind in ('replayed', 'mixed') else 'muted' }}">{{ {'replayed': 'back-filled', 'mixed': 'part back-filled, part forward', 'forward': 'forward', 'none': 'no closed trade'}[m.kind] }}</small></td>
+        <td class="{{ tone(m.net_rs) }}">{{ rs(m.net_rs) }}<small>{{ "%+.2f"|format(m.pct) }}%</small>{% if m.kind == 'mixed' %}<small class="muted">back-filled {{ rs(m.replayed_rs) }}</small><small class="muted">forward {{ rs(m.forward_rs) }}</small>{% endif %}</td>
+        <td>{{ rs(m.capital) }}</td><td>{{ rs(m.fund_rs) }}</td><td>{{ rs(m.capital_fund) }}</td></tr>
+      {% endfor %}<tr class="cap-row"><td>Capital now<small class="muted">total change</small></td><td class="{{ tone(c.net_rs) }}">{{ rs(c.net_rs) }}<small>{{ "%+.2f"|format(c.pct) }}%</small></td>
+        <td>{{ rs(c.now) }}</td><td>{{ rs(c.fund_rs) }}</td><td>{{ rs(c.now_fund) }}</td></tr>
+    </tbody></table></div>
+    <p class="note" style="margin-top:0">% is of the starting &#8377;1 Cr; lots stay fixed, so profits are not reinvested. The fund is an assumed 6.5% a year on &#8377;90 L,
+      counted once for each week traded, in the month of that week's first expiry. Months are rounded to the rupee.</p>
+    {% endif %}{% endfor %}
+    <h2 style="margin-top:24px">Results by period</h2>
     <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Weeks up</th><th>Net &#8377;</th><th>Average a week &#8377;</th>
       <th>NIFTY &#8377;</th><th>SENSEX &#8377;</th><th>% of &#8377;1 Cr</th><th>Worst week &#8377;</th><th>Max drawdown &#8377;</th>
       <th>Worst event</th><th>Fund &#8377; (not in net)</th>{% if pm.book == 'low275' %}<th>Net + fund &#8377;</th><th>Booked early</th>{% endif %}<th>Skipped</th></tr></thead><tbody>
