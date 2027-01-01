@@ -30,7 +30,7 @@
       fact, not traded live:
       <strong>backtest</strong> rows (entries {{ pm.backfill_from }} to 31 May 2026) use {{ pm.sources.backtest }};
       <strong>backfill</strong> rows (entries {{ pm.bidask_from }} to {{ '3 Jan 2027' if pm.book == 'low275' else '3 Dec 2026' }}) use the {{ pm.sources.backfill }};
-      <strong>forward</strong> rows (entries from {{ pm.forward_from }}) are the real paper test. {% if pm.book == 'low275' %}The 2.75&sigma; distance, the 45
+      <strong>forward</strong> rows (entries from {{ '2027-01-04' if pm.book == 'low275' else pm.forward_from }}) are the real paper test. {% if pm.book == 'low275' %}The 2.75&sigma; distance, the 45
       lots and the 70% rule were chosen on 1&ndash;2 Jan 2027 after seeing all of this history, so the back-filled year is
       not independent evidence; only the forward rows are.{% else %}The books were picked on NIFTY
       2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.{% endif %}

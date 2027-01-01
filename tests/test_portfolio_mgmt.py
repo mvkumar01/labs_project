@@ -221,7 +221,7 @@ def test_low275_seed_and_an_old_database_gets_the_new_book_only(market, tmp_path
     st = pm.tab_stats(conn, book="low275")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
     html = env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=st)
-    assert "Net + fund" in html and "added on 2 Jan 2027" in html and "45 lots a leg" in html
+    assert "(entries from 2027-01-04)" in html and "Net + fund" in html and "added on 2 Jan 2027" in html and "45 lots a leg" in html
     from labs.services import book_overview_more as more
     card = more._portfolio(conn, "low275", "2026-06-02")
     assert card["key"] == "pm_low275" and "4 Jan 2027" in card["note"]
