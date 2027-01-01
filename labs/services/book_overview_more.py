@@ -71,6 +71,8 @@ MORE_BOOKS = {
                                "size": "1 lot a leg", "tab": "expiry_strangle_n2"},
     "pm_low": {"label": "Portfolio Low · 2.5σ strangle", "instrument": "NIFTY + SENSEX options, expiries",
                "size": "Rs 1 Cr · 30 lots a leg"},
+    "pm_low275": {"label": "Portfolio Low · 2.75σ strangle", "instrument": "NIFTY + SENSEX options, expiries",
+                  "size": "Rs 1 Cr · 45 lots a leg"},
     "pm_mid": {"label": "Portfolio Mid · ATM straddle", "instrument": "NIFTY + SENSEX options, expiries",
                "size": "Rs 1 Cr · 30 lots a leg"},
     "pm_high": {"label": "Portfolio High · iron condor", "instrument": "NIFTY + SENSEX options, expiries",
@@ -215,23 +217,25 @@ def _strangle_n2(conn, variant: str, today: str) -> dict:
 
 
 def _portfolio(conn, book: str, today: str) -> dict:
-    from labs.engine.portfolio_mgmt import CAPITAL, FUND_WEEK, open_rows, summary, weekly
+    from labs.engine.portfolio_mgmt import BOOKS, CAPITAL, FUND_WEEK, open_rows, summary, weekly
     key = f"pm_{book}"
     rows = _rows(conn, "SELECT und, expiry, status, period, net_rs FROM portfolio_mgmt_events WHERE book=?", (book,))
     if not rows:
         raise sqlite3.OperationalError(f"{key} not built yet")
     parts = []
+    late = "forward_from" in BOOKS[book]                               # added 2 Jan 2027
     for per, label in (("backtest", "backfill on research prices (Dec 2025 - May 2026)"),
-                       ("backfill", "backfill on the bid/ask archive (Jun - 3 Dec 2026)"), ("forward", "forward from 4 Dec 2026")):
+                       ("backfill", f"backfill on the bid/ask archive (Jun - {'31 Dec' if late else '3 Dec'} 2026)"),
+                       ("forward", f"forward from {'4 Jan 2027' if late else '4 Dec 2026'}")):
         sm = summary([r for r in rows if r["period"] == per])
         parts.append(f"{label}: {sm['events']} events, Rs {sm.get('net_rs', 0):,.0f}")
     al = summary(rows)
-    note = ("BACKFILLED: everything before 4 Dec 2026 was replayed after the fact, not traded live. " + "; ".join(parts)
+    note = (f"BACKFILLED: everything before {'4 Jan 2027' if late else '4 Dec 2026'} was replayed after the fact, not traded live. " + "; ".join(parts)
             + (f". Total Rs {al['net_rs']:,.0f} over {al['weeks']} traded weeks (average Rs {al['net_rs'] / al['weeks']:,.0f} a week)."
                f" Worst week Rs {al['worst_week_rs']:,.0f}. Options P&L only; the liquid fund (Rs {FUND_WEEK:,.0f} a week) "
                "is not included." if al.get("events") else "."))
     try:
-        held = [r for r in open_rows(conn, book) if r["status"] == "open"]
+        held = [r for r in open_rows(conn, book) if r["status"] == "open" and not r.get("booked_on")]
     except sqlite3.OperationalError:                                  # the paper loop has not made the table yet
         held = []
     position = "Open: " + ", ".join(f"{r['und']} expiring {r['expiry']}" for r in held) if held else "Flat"
@@ -444,6 +448,7 @@ def more_cards(conn: sqlite3.Connection, today: str, skip=None) -> list[dict]:
         "expiry_strangle_n2_k3": lambda: _strangle_n2(conn, "n2_k3", today),
         "expiry_strangle_n2_k35": lambda: _strangle_n2(conn, "n2_k35", today),
         "pm_low": lambda: _portfolio(conn, "low", today),
+        "pm_low275": lambda: _portfolio(conn, "low275", today),
         "pm_mid": lambda: _portfolio(conn, "mid", today),
         "pm_high": lambda: _portfolio(conn, "high", today),
         "crudem_combo": lambda: _mcx(conn, "crudem_combo", today),

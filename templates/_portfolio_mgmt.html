@@ -9,9 +9,9 @@
     {% set pm = portfolio_mgmt_stats or {} %}
     {% set one = pm.books[pm.book] if pm.book and pm.books else none %}
     <h1 id="portfolio-mgmt">Portfolio Management &middot; {{ one.title if one else 'Low / Mid / High' }} (paper)</h1>
-    <p class="sub">{% if one %}One &#8377;1 Cr book{% else %}Three &#8377;1 Cr books, each{% endif %} trading every NIFTY (Tuesday) and SENSEX (Thursday) weekly expiry. At 15:25 on the
+    <p class="sub">{% if one %}One &#8377;1 Cr book{% else %}{{ pm.books|length if pm.books else '' }} &#8377;1 Cr books, each{% endif %} trading every NIFTY (Tuesday) and SENSEX (Thursday) weekly expiry. At 15:25 on the
       <strong>second</strong> session before the expiry day, sell at the bid and buy at the ask; d = &sigma;&radic;2, &sigma; = the
-      standard deviation of the index's last 20 daily log returns ending at the close before entry. Every leg is held and settles
+      standard deviation of the index's last 20 daily log returns ending at the close before entry. {% if pm.book == 'low275' %}A leg not bought back early{% else %}Every leg is held and{% endif %} settles
       at intrinsic on the expiry day's official close (STT on an in-the-money leg). No trade that week if India VIX closed at 25 or
       more the day before entry, or a Union Budget / Lok Sabha result falls inside the hold.</p>
     <ul class="sub">
@@ -19,19 +19,25 @@
       {% if not one or pm.book == 'mid' %}<li><strong>Mid</strong>: sell the ATM call and put (strike nearest spot), 30 lots a leg.</li>{% endif %}
       {% if not one or pm.book == 'high' %}<li><strong>High</strong>: iron condor, sell 2 d and buy 4 d from spot on both sides, 140 lots NIFTY / 147 lots SENSEX a leg.
         In real trading the SENSEX legs need working from 15:00 to 15:29 (protective legs first); the paper fill is the 15:25 quote.</li>{% endif %}
+      {% if not one or pm.book == 'low275' %}<li><strong>Low 2.75&sigma;</strong>: sell the call and put 2.75 d from spot, 45 lots a leg.
+        <strong>NIFTY</strong>: at 15:25 on the session before expiry, buy everything back if that costs 30% of the premium or less
+        (70% of the profit booked); otherwise hold. <strong>SENSEX</strong>: always held to expiry. In real trading the SENSEX orders
+        need spreading over 15:00 to 15:29.</li>{% endif %}
     </ul>
     {% if pm.error %}<p class="empty">Portfolio books unavailable ({{ pm.error }}).</p>{% else %}
     <div class="backfill-note">
-      <strong>Back-filled history.</strong> These books were set up on 4 Dec 2026. Everything before that was replayed after the
+      <strong>Back-filled history.</strong> {% if pm.book == 'low275' %}This book was added on 2 Jan 2027.{% else %}These books were set up on 4 Dec 2026.{% endif %} Everything before that was replayed after the
       fact, not traded live:
       <strong>backtest</strong> rows (entries {{ pm.backfill_from }} to 31 May 2026) use {{ pm.sources.backtest }};
-      <strong>backfill</strong> rows (entries {{ pm.bidask_from }} to 3 Dec 2026) use the {{ pm.sources.backfill }};
-      <strong>forward</strong> rows (entries from {{ pm.forward_from }}) are the real paper test. The books were picked on NIFTY
-      2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.
+      <strong>backfill</strong> rows (entries {{ pm.bidask_from }} to {{ '3 Jan 2027' if pm.book == 'low275' else '3 Dec 2026' }}) use the {{ pm.sources.backfill }};
+      <strong>forward</strong> rows (entries from {{ pm.forward_from }}) are the real paper test. {% if pm.book == 'low275' %}The 2.75&sigma; distance, the 45
+      lots and the 70% rule were chosen on 1&ndash;2 Jan 2027 after seeing all of this history, so the back-filled year is
+      not independent evidence; only the forward rows are.{% else %}The books were picked on NIFTY
+      2019&ndash;22 in the alphaIMB study, so the whole back-filled year is out of the picking sample, but it has been looked at.{% endif %}
     </div>
     <div class="x-table"><table class="perf"><thead><tr><th>Book</th><th>Rows</th><th>Events</th><th>Weeks up</th><th>Net &#8377;</th><th>Average a week &#8377;</th>
       <th>NIFTY &#8377;</th><th>SENSEX &#8377;</th><th>% of &#8377;1 Cr</th><th>Worst week &#8377;</th><th>Max drawdown &#8377;</th>
-      <th>Worst event</th><th>Fund &#8377; (not in net)</th><th>Skipped</th></tr></thead><tbody>
+      <th>Worst event</th><th>Fund &#8377; (not in net)</th>{% if pm.book == 'low275' %}<th>Net + fund &#8377;</th><th>Booked early</th>{% endif %}<th>Skipped</th></tr></thead><tbody>
     {% for b, bk in pm.books.items() %}{% for per in ['backtest', 'backfill', 'forward', 'all'] %}{% set s = bk[per] %}
       <tr><td>{{ bk.title }}</td><td>{{ per }}</td><td>{{ s.events }}</td>
       {% if s.events %}<td>{{ s.up_weeks }} / {{ s.weeks }}</td>
@@ -43,7 +49,8 @@
       <td>&#8377;{{ "{:,.0f}".format(s.max_dd_rs) }}</td>
       <td>{{ s.worst_event }}: &#8377;{{ "{:,.0f}".format(s.worst_event_rs) }}</td>
       <td>&#8377;{{ "{:,.0f}".format(s.fund_rs) }}</td>
-      {% else %}<td colspan="10" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
+      {% if pm.book == 'low275' %}<td><strong>&#8377;{{ "{:,.0f}".format(s.net_rs + s.fund_rs) }}</strong></td><td>{{ s.booked }}</td>{% endif %}
+      {% else %}<td colspan="{{ 12 if pm.book == 'low275' else 10 }}" class="muted">none yet</td>{% endif %}<td>{{ s.skipped }}</td></tr>
     {% endfor %}{% endfor %}
     </tbody></table></div>
 
@@ -54,7 +61,7 @@
       <th>&sigma;</th><th>VIX</th><th>Lots</th><th>Sold call / put</th><th>Bought call / put</th><th>Net credit</th><th>Premium &#8377;</th></tr></thead><tbody>
     {% for b, bk in pm.books.items() %}{% for r in bk.open or [] %}{% set held.n = held.n + 1 %}
       <tr><td>{{ bk.title }}</td>
-      <td>{% if r.status != 'open' %}<span class="amber">no trade</span>{% elif r.over %}<span class="amber">waiting to settle</span>{% else %}<strong>open</strong>{% endif %}</td>
+      <td>{% if r.status != 'open' %}<span class="amber">no trade</span>{% elif r.booked_on %}<span class="green">profit booked {{ r.booked_on }} @ {{ "%.2f"|format(r.call_out + r.put_out) }}</span>{% elif r.over %}<span class="amber">waiting to settle</span>{% else %}<strong>open</strong>{% endif %}</td>
       <td>{{ r.entry_date }}</td><td>{{ r.expiry }}</td><td>{{ r.und }}</td>
       <td>{{ "{:,.1f}".format(r.spot0) if r.spot0 else '—' }}</td><td>{{ "%.2f"|format(100 * r.sigma) if r.sigma else '—' }}%</td>
       <td>{{ "%.1f"|format(r.vix) if r.vix else '—' }}</td><td>{{ r.lots }}</td>
@@ -79,7 +86,7 @@
       {% if r.status == 'closed' %}
       <td>{{ "%.0f"|format(r.call_strike) }} @ {{ "%.2f"|format(r.call_in) }} / {{ "%.0f"|format(r.put_strike) }} @ {{ "%.2f"|format(r.put_in) }}</td>
       {% if b == 'high' %}<td>{{ "%.0f"|format(r.call_wing) }} @ {{ "%.2f"|format(r.call_wing_in) }} / {{ "%.0f"|format(r.put_wing) }} @ {{ "%.2f"|format(r.put_wing_in) }}</td>{% endif %}
-      <td>{{ "%.2f"|format(r.credit) }}</td><td>{{ "%.2f"|format(r.settle) }}</td><td>{{ "{:,.1f}".format(r.close_exit) }}</td>
+      <td>{{ "%.2f"|format(r.credit) }}</td><td>{{ "%.2f"|format(r.settle) }}{% if r.booked_on %} <span class="muted">(booked {{ r.booked_on }})</span>{% endif %}</td><td>{{ "{:,.1f}".format(r.close_exit) }}</td>
       <td class="{{ 'green' if r.net_rs > 0 else ('red' if r.net_rs < 0 else '') }}">&#8377;{{ "{:,.0f}".format(r.net_rs) }}</td>
       {% else %}<td colspan="{{ 6 if b == 'high' else 5 }}" class="amber">skipped: {{ r.reason }}</td>{% endif %}
     </tr>{% endif %}{% endfor %}

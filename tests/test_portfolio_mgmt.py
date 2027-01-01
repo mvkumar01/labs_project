@@ -102,11 +102,12 @@ def test_open_entry_is_a_no_trade_when_the_gate_closes_it(market):
 
 def test_seed_backfill_tab_card_and_group(market, tmp_path, monkeypatch):
     seed = pd.read_csv(pm.SEED, dtype={"expiry": str, "entry_date": str})
-    assert set(seed.period) == {"backtest"} and set(seed.book) == set(pm.BOOKS) and set(seed.und) == {"NIFTY", "SENSEX"}
+    assert set(seed.period) == {"backtest"} and set(seed.book) == set(pm.BOOKS) - {"low275"} and set(seed.und) == {"NIFTY", "SENSEX"}
     assert seed.entry_date.min() >= pm.BACKFILL_FROM and (seed.entry_date < pm.BIDASK_FROM).all()
     seed = seed[seed.expiry != EXPIRY]                                   # the test replays EXPIRY on bid/ask
     seed.to_csv(tmp_path / "seed.csv", index=False)
     monkeypatch.setattr(pm, "SEED", tmp_path / "seed.csv")
+    monkeypatch.setattr(pm, "SEED_275", tmp_path / "none.csv")
     conn = sqlite3.connect(tmp_path / "labs.db")
     conn.row_factory = sqlite3.Row                                       # as labs get_conn()
     es._ensure_tables(conn)
@@ -152,4 +153,95 @@ def test_seed_backfill_tab_card_and_group(market, tmp_path, monkeypatch):
     assert nav["groups"][0]["key"] == "portfolio" and nav["groups"][0]["label"] == "Portfolio Management" and nav["groups"][0]["count"] == 3
     with pytest.raises(sqlite3.OperationalError):
         more._portfolio(sqlite3.connect(":memory:"), "low", "2026-06-02")
+    conn.close()
+
+
+def _with_mid_day(monkeypatch, share):
+    """Quotes for 1 Jun 2026 (the session before EXPIRY) = the entry day's, with the asks scaled by `share`."""
+    frame = es.frame
+
+    def scaled(und, day):
+        if day != "2026-06-01":
+            return frame(und, day)
+        f = frame(und, ENTRY).copy()
+        f["minute"] = pd.to_datetime("2026-06-01 " + f["minute"].dt.strftime("%H:%M"))
+        f["ask"] = f["ask"] * share
+        return f
+    monkeypatch.setattr(es, "frame", scaled)
+
+
+def test_low275_books_nifty_at_70_percent_and_nothing_else(market, monkeypatch):
+    _with_mid_day(monkeypatch, 0.01)
+    rows = {r["book"]: r for r in _sim()}
+    r, low = rows["low275"], rows["low"]
+    assert (r["lots"], r["qty"]) == (45, 45 * 65) and r["call_strike"] >= low["call_strike"] and r["put_strike"] <= low["put_strike"]
+    assert r["booked_on"] == "2026-06-01" and r["settle"] == pytest.approx(r["call_out"] + r["put_out"])
+    assert r["settle"] <= 0.3 * r["credit"] and r["gross_rs"] == pytest.approx((r["credit"] - r["settle"]) * r["qty"])
+    assert all(not rows[b].get("booked_on") for b in ("low", "mid", "high"))
+    assert not pm.BOOKS["low275"]["book_at"].get("SENSEX")
+
+
+def test_low275_holds_when_the_buy_back_is_dear_or_unquoted(market, monkeypatch):
+    held = next(r for r in _sim() if r["book"] == "low275")               # no file for the session before expiry
+    assert held["status"] == "closed" and not held.get("booked_on") and held["settle"] == 0
+    _with_mid_day(monkeypatch, 1.0)
+    assert not next(r for r in _sim() if r["book"] == "low275").get("booked_on")
+
+
+def test_low275_is_forward_only_from_its_own_date():
+    assert pm._period("2026-12-31", "low275") == "backfill" and pm._period("2026-12-31", "low") == "forward"
+    assert pm._period("2027-01-05", "low275") == "forward"
+
+
+def test_low275_seed_and_an_old_database_gets_the_new_book_only(market, tmp_path, monkeypatch):
+    seed = pd.read_csv(pm.SEED_275, dtype={"expiry": str, "entry_date": str})
+    assert set(seed.book) == {"low275"} and set(seed.period) == {"backtest"} and (seed.entry_date < pm.BIDASK_FROM).all()
+    old = pd.read_csv(pm.SEED, dtype={"expiry": str})
+    assert set(zip(seed.und, seed.expiry)) == set(zip(old.und, old.expiry))
+    conn = sqlite3.connect(tmp_path / "labs.db")
+    conn.row_factory = sqlite3.Row
+    es._ensure_tables(conn)
+    pm.ensure_tables(conn)
+    for t, gone in (("events", ("booked_on", "call_out", "put_out")), ("open", ("booked_on", "call_out", "put_out", "code", "checked_on"))):
+        for c in gone:
+            conn.execute(f"ALTER TABLE portfolio_mgmt_{t} DROP COLUMN {c}")  # the tables as they were before this book
+    pm.ensure_tables(conn)
+    c = _close_series()
+    conn.executemany("INSERT INTO expiry_strangle_closes VALUES (?,?,?,?,?)", [("NIFTY", d, v, "test", None) for d, v in c.items()])
+    conn.execute("INSERT INTO portfolio_mgmt_vix VALUES ('2026-05-28', 14.0, 'test')")
+    monkeypatch.setattr(pm, "events", lambda und, start, end, close: [(EXPIRY, CODE)] if und == "NIFTY" else [])
+    monkeypatch.setattr(pm, "BIDASK_FROM", "2026-05-01")
+    monkeypatch.setattr(pm, "SEED", tmp_path / "none.csv")
+    monkeypatch.setattr(pm, "SEED_275", tmp_path / "none.csv")
+    pm._persist(conn, [{**r, "net_rs": 123.0} for r in _sim(vix=14.0) if r["book"] != "low275"])   # recorded before the new book
+    out = pm.run_backfill(conn, end_date="2026-06-05", now=datetime(2026, 6, 5, 16, 0))
+    assert out["done"] == [f"NIFTY {EXPIRY}"] and out["errors"] == {}
+    net = {r["book"]: r["net_rs"] for r in conn.execute("SELECT book, net_rs FROM portfolio_mgmt_events")}
+    assert {net[b] for b in ("low", "mid", "high")} == {123.0} and net["low275"] != 123.0             # old rows untouched
+    st = pm.tab_stats(conn, book="low275")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
+    html = env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=st)
+    assert "Net + fund" in html and "added on 2 Jan 2027" in html and "45 lots a leg" in html
+    from labs.services import book_overview_more as more
+    card = more._portfolio(conn, "low275", "2026-06-02")
+    assert card["key"] == "pm_low275" and "4 Jan 2027" in card["note"]
+    conn.close()
+
+
+def test_open_low275_shows_the_booking_the_evening_before_expiry(market, tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / "labs.db")
+    pm.ensure_tables(conn)
+    (r,) = pm.simulate("NIFTY", EXPIRY, ENTRY, CODE, _close_series()[:ENTRY], 14.0, settled=False, books=["low275"])
+    conn.execute("INSERT INTO portfolio_mgmt_open (und, expiry, book, entry_date, status, code, lots, qty, call_strike, put_strike, "
+                 "call_in, put_in, credit, spot0, sigma, vix) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 ("NIFTY", EXPIRY, "low275", ENTRY, r["status"], CODE, r["lots"], r["qty"], r["call_strike"], r["put_strike"],
+                  r["call_in"], r["put_in"], r["credit"], r["spot0"], r["sigma"], r["vix"]))
+    _with_mid_day(monkeypatch, 0.01)
+    pm._check_booking(conn, datetime(2026, 6, 1, 15, 30))
+    assert pm.open_rows(conn, "low275", now=datetime(2026, 6, 1, 15, 30))[0]["booked_on"] is None
+    pm._check_booking(conn, datetime(2026, 6, 1, 15, 40))
+    (o,) = pm.open_rows(conn, "low275", now=datetime(2026, 6, 1, 15, 40))
+    assert o["booked_on"] == "2026-06-01" and o["call_out"] > 0
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / "templates")), autoescape=True)
+    assert "profit booked 2026-06-01" in env.get_template("_portfolio_mgmt.html").render(portfolio_mgmt_stats=pm.tab_stats(conn, book="low275"))
     conn.close()

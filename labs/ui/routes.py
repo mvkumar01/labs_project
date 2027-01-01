@@ -419,6 +419,7 @@ LIVE_TABS = {
     "expiry_strangle": "Expiry strangle · NIFTY + SENSEX",
     "expiry_strangle_n2": "NIFTY 2-day strangle · 3σ / 3.5σ",
     "pm_low": "Portfolio Low · 2.5σ strangle",
+    "pm_low275": "Portfolio Low · 2.75σ strangle",
     "pm_mid": "Portfolio Mid · ATM straddle",
     "pm_high": "Portfolio High · iron condor",
     "nifty_tuesday_put": "NIFTY Tuesday Put",
@@ -1059,7 +1060,7 @@ def live_strategy():
                 expiry_strangle_n2_stats = {"error": str(exc)}
 
         # Portfolio Management: Rs 1 Cr NIFTY + SENSEX Low / Mid / High books (paper): one tab per book.
-        if active_live_tab in ("pm_low", "pm_mid", "pm_high"):
+        if active_live_tab in ("pm_low", "pm_low275", "pm_mid", "pm_high"):
             try:
                 from labs.engine.portfolio_mgmt import tab_stats as portfolio_mgmt_tab_stats
                 portfolio_mgmt_stats = portfolio_mgmt_tab_stats(conn, date_clause, date_params,

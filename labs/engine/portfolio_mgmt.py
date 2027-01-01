@@ -12,9 +12,12 @@ was the top pick of its risk bucket on NIFTY 2019-22 and was then checked on NIF
   books    low   sell the call nearest spot x (1 + 2.5 d) and the put nearest spot x (1 - 2.5 d); 30 lots a leg
            mid   sell the ATM call and put (strike nearest spot); 30 lots a leg
            high  iron condor: sell spot x (1 +- 2 d), buy spot x (1 +- 4 d); 140 lots NIFTY, 147 lots SENSEX
+           low275  (added 2 Jan 2027) sell the call and put 2.75 d from spot; 45 lots a leg
   gates    no trade if India VIX closed >= 25 on the day before entry, or a Union Budget / Lok Sabha result falls
            between entry and expiry
   exit     none: every leg settles at intrinsic on the expiry day's official close (STT on an in-the-money leg)
+           low275, NIFTY only: at 15:25 on the session before the expiry day, if both legs can be bought back at the ask
+           for 30% of the premium or less, buy them all back (70% booked); otherwise hold. SENSEX is always held.
   capital  Rs 1 Cr per book (NIFTY and SENSEX positions do not overlap in time since Sep 2025); Rs 90 L of it is
            assumed in a pledged liquid fund at 6.5% = Rs 11,250 a week, shown separately, not in the P&L.
 
@@ -23,6 +26,9 @@ Rows say where they come from (`period`):
             NiftyTrader 15:25 last price - 0.5 a leg), shipped in seeds/portfolio_mgmt_backtest.csv
   backfill  entries 1 Jun 2026 - 3 Dec 2026: replayed on the labs bid/ask archive after the fact
   forward   entries from 4 Dec 2026: recorded by the paper loop after each expiry
+  low275 was added on 2 Jan 2027, picked after looking at all of the history: its rows are forward only for entries from
+  4 Jan 2027. Its backtest seed is seeds/portfolio_mgmt_low275_backtest.csv (same price rules; sigma always ends at the
+  close before entry).
 
 A position held now is in portfolio_mgmt_open from the evening of its entry day (record_open). It is display only:
 it never enters the P&L, and the settled event replaces it.
@@ -56,6 +62,7 @@ EVENTS = ["2026-02-01", "2027-02-01", "2029-05-31"]   # Union Budgets (and a pla
 # (settled events use the real calendar). 2026 = NSE's published list; add 2027 when NSE publishes it.
 HOLIDAYS = {"2026-12-25", "2027-01-26"}
 SEED = Path(__file__).resolve().parent / "seeds" / "portfolio_mgmt_backtest.csv"
+SEED_275 = SEED.with_name("portfolio_mgmt_low275_backtest.csv")
 BOOKS = {
     "low": {"label": "Low", "title": "Low · 2.5σ strangle", "legs": [("C", 2.5, -1), ("P", -2.5, -1)],
             "lots": {"NIFTY": 30, "SENSEX": 30}},
@@ -64,6 +71,9 @@ BOOKS = {
     "high": {"label": "High", "title": "High · 2σ / 4σ iron condor",
              "legs": [("C", 2.0, -1), ("P", -2.0, -1), ("C", 4.0, 1), ("P", -4.0, 1)],
              "lots": {"NIFTY": 140, "SENSEX": 147}},
+    # book_at: {index: buy everything back the session before expiry once it costs this share of the premium or less}
+    "low275": {"label": "Low 2.75σ", "title": "Low · 2.75σ strangle", "legs": [("C", 2.75, -1), ("P", -2.75, -1)],
+               "lots": {"NIFTY": 45, "SENSEX": 45}, "book_at": {"NIFTY": 0.30}, "forward_from": "2027-01-04"},
 }
 UNDS = ("NIFTY", "SENSEX")
 SOURCES = {"backtest": "research prices: NIFTY NSE daily close - 0.25 a leg, SENSEX NiftyTrader 15:25 price - 0.5 a leg",
@@ -73,7 +83,8 @@ SOURCES = {"backtest": "research prices: NIFTY NSE daily close - 0.25 a leg, SEN
 COLUMNS = ["und", "expiry", "book", "entry_date", "status", "reason", "period", "source", "spot0", "sigma", "vix",
            "lots", "qty", "call_strike", "put_strike", "call_wing", "put_wing", "call_in", "put_in", "call_wing_in",
            "put_wing_in", "credit", "close_exit", "settle", "gross_rs", "charges_rs", "net_rs", "strategy_version",
-           "updated_at"]
+           "updated_at", "booked_on", "call_out", "put_out"]
+BOOKED = {"booked_on": "TEXT", "call_out": "REAL", "put_out": "REAL"}      # columns added with low275
 
 
 def ensure_tables(conn: sqlite3.Connection) -> None:
@@ -91,17 +102,27 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
             call_wing REAL, put_wing REAL, call_in REAL, put_in REAL, call_wing_in REAL, put_wing_in REAL, credit REAL,
             updated_at TEXT, PRIMARY KEY (und, expiry, book));
         CREATE TABLE IF NOT EXISTS portfolio_mgmt_vix (trade_date TEXT PRIMARY KEY, close REAL NOT NULL, fetched_at TEXT);""")
+    for table, cols in (("portfolio_mgmt_events", BOOKED), ("portfolio_mgmt_open", {**BOOKED, "code": "TEXT", "checked_on": "TEXT"})):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for c, kind in cols.items():
+            if c not in have:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
+                except sqlite3.OperationalError as exc:                   # the web app and the loop can race to add it
+                    if "duplicate column" not in str(exc):
+                        raise
     conn.commit()
 
 
 def load_seed(conn: sqlite3.Connection) -> int:
-    if not SEED.exists():
-        return 0
-    s = pd.read_csv(SEED, dtype={"expiry": str, "entry_date": str})
-    s = s.astype(object).where(s.notna(), None)
     before = conn.total_changes
-    conn.executemany(f"INSERT OR IGNORE INTO portfolio_mgmt_events ({','.join(COLUMNS)}) VALUES ({','.join('?' * len(COLUMNS))})",
-                     [tuple(r.get(c) for c in COLUMNS) for r in s.to_dict("records")])
+    for path in (SEED, SEED_275):
+        if not path.exists():
+            continue
+        s = pd.read_csv(path, dtype={"expiry": str, "entry_date": str, "booked_on": str})
+        s = s.astype(object).where(s.notna(), None)
+        conn.executemany(f"INSERT OR IGNORE INTO portfolio_mgmt_events ({','.join(COLUMNS)}) VALUES ({','.join('?' * len(COLUMNS))})",
+                         [tuple(r.get(c) for c in COLUMNS) for r in s.to_dict("records")])
     conn.commit()
     return conn.total_changes - before
 
@@ -177,8 +198,26 @@ def events(und: str, start: str, end: str, close: pd.Series) -> list[tuple[str, 
     return sorted(out.items())
 
 
-def _period(entry: str) -> str:
-    return "forward" if entry >= FORWARD_FROM else "backfill"
+def _period(entry: str, book: str | None = None) -> str:
+    return "forward" if entry >= BOOKS.get(book, {}).get("forward_from", FORWARD_FROM) else "backfill"
+
+
+def _buy_back(und: str, day: str, code: str, legs: list[tuple]) -> dict | None:
+    """{'C': ask, 'P': ask} of the sold strikes at 15:25 on `day`; None if either has no quote (then the position is held)."""
+    try:
+        g = es._grid(es.frame(und, day), code)
+    except es.StrangleInputError:
+        return None
+    t = pd.Timestamp(datetime.combine(date.fromisoformat(day), es.ENTRY_TIME))
+    out = {}
+    for cp, _k, _side, strike, _px in legs:
+        a = g[cp]["ask"]
+        m = a.index[(a.index <= t) & (a.index >= t - pd.Timedelta(minutes=es.ENTRY_WAIT_MIN))]
+        ask = float(a.at[m[-1], strike]) if len(m) and strike in a.columns else float("nan")
+        if not ask > 0:
+            return None
+        out[cp] = ask
+    return out
 
 
 def _leg_charges(und: str, side: int, px: float, intr: float, qty: int) -> float:
@@ -187,18 +226,22 @@ def _leg_charges(und: str, side: int, px: float, intr: float, qty: int) -> float
 
 
 def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix: float | None,
-             *, settled: bool = True) -> list[dict]:
-    """The three books for one event of one index, on the bid/ask archive. `settled=False`: the entry only
+             *, settled: bool = True, books=None) -> list[dict]:
+    """The books (all, or only `books`) for one event of one index, on the bid/ask archive. `settled=False`: the entry only
     (status "open"), for a position whose expiry has not come yet."""
     lot = es.lot_size(und)
-    per = _period(entry)
+    picked = {b: cfg for b, cfg in BOOKS.items() if books is None or b in books}
     sig = es.sigma_before(close, entry)
-    base = {"und": und, "expiry": expiry, "entry_date": entry, "period": per, "source": SOURCES[per], "sigma": sig,
-            "vix": vix, "strategy_version": STRATEGY_VERSION}
+    common = {"und": und, "expiry": expiry, "entry_date": entry, "sigma": sig, "vix": vix,
+              "strategy_version": STRATEGY_VERSION}
+
+    def base_of(book):
+        per = _period(entry, book)
+        return {**common, "book": book, "period": per, "source": SOURCES[per]}
 
     def skip_all(reason, **more):
-        return [{**base, "book": b, "status": "skipped", "reason": reason, "lots": cfg["lots"][und],
-                 "qty": cfg["lots"][und] * lot, **more} for b, cfg in BOOKS.items()]
+        return [{**base_of(b), "status": "skipped", "reason": reason, "lots": cfg["lots"][und],
+                 "qty": cfg["lots"][und] * lot, **more} for b, cfg in picked.items()]
 
     g = gate(vix, entry, expiry)
     if g:
@@ -221,7 +264,8 @@ def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix
         return skip_all("no official close on the expiry day", spot0=spot0)
     d = math.sqrt(N_SESSIONS) * sig
     rows = []
-    for book, cfg in BOOKS.items():
+    for book, cfg in picked.items():
+        base = base_of(book)
         lots = cfg["lots"][und]
         qty = lots * lot
         legs, fail = [], None
@@ -242,19 +286,32 @@ def simulate(und: str, expiry: str, entry: str, code: str, close: pd.Series, vix
         if fail is None and len({(c, s) for c, _, _, s, _ in legs}) < len(legs):
             fail = "two legs landed on the same strike"
         if fail:
-            rows.append({**base, "book": book, "status": "skipped", "reason": fail, "spot0": spot0, "lots": lots, "qty": qty})
+            rows.append({**base, "status": "skipped", "reason": fail, "spot0": spot0, "lots": lots, "qty": qty})
             continue
         credit = settle = gross = charges = 0.0
-        r = {**base, "book": book, "status": "closed", "reason": None, "spot0": spot0, "lots": lots, "qty": qty,
+        r = {**base, "status": "closed", "reason": None, "spot0": spot0, "lots": lots, "qty": qty,
              "close_exit": close_exit}
         if not settled:
             r.update(status="open", close_exit=None)
+        out = None                                                    # buy-back asks when the profit is booked early
+        share = cfg.get("book_at", {}).get(und)
+        mid = next((d for d in reversed(close.index) if d < expiry), None) if settled and share else None
+        if mid and mid > entry:
+            asks = _buy_back(und, mid, code, legs)
+            if asks and sum(asks.values()) <= share * sum(px for *_, px in legs) + 1e-9:
+                out = asks
+                r.update(booked_on=mid, call_out=asks["C"], put_out=asks["P"])
         for cp, k, side, strike, px in legs:
             name = ("call" if cp == "C" else "put") + ("_wing" if side > 0 else "")
             r[name if side > 0 else f"{name}_strike"] = strike      # call_strike / put_strike / call_wing / put_wing
             r[f"{name}_in"] = px
             credit += -side * px
             if not settled:
+                continue
+            if out:
+                settle += out[cp]
+                gross += (px - out[cp]) * qty
+                charges += es._charges(und, px, out[cp], qty)
                 continue
             intr = max(close_exit - strike, 0.0) if cp == "C" else max(strike - close_exit, 0.0)
             settle += -side * intr
@@ -301,7 +358,7 @@ def record_open(conn: sqlite3.Connection, *, now: datetime) -> dict:
     ensure_tables(conn)
     conn.execute(f"DELETE FROM portfolio_mgmt_open WHERE rowid NOT IN (SELECT portfolio_mgmt_open.rowid {_OPEN_SQL})")
     conn.commit()
-    known = {(r[0], r[1]) for r in conn.execute("SELECT DISTINCT und, entry_date FROM portfolio_mgmt_open")}
+    known = {(r[0], r[1], r[2]) for r in conn.execute("SELECT und, entry_date, book FROM portfolio_mgmt_open")}
     have_vix = {r[0] for r in conn.execute("SELECT trade_date FROM portfolio_mgmt_vix")}
     today, done, waiting = now.date().isoformat(), [], []
     for und in UNDS:
@@ -309,7 +366,8 @@ def record_open(conn: sqlite3.Connection, *, now: datetime) -> dict:
         last = conn.execute("SELECT MAX(expiry) FROM portfolio_mgmt_events WHERE und=?", (und,)).fetchone()[0] or ""
         days = es.sessions(und, (now.date() - timedelta(days=12)).isoformat(), today)
         for prev, day in list(zip(days, days[1:]))[-4:]:
-            if day < last or day < FORWARD_FROM or (und, day) in known or (day == today and now.time() < time(15, 35)):
+            missing = [b for b in BOOKS if (und, day, b) not in known]
+            if day < last or day < FORWARD_FROM or not missing or (day == today and now.time() < time(15, 35)):
                 continue
             hit = expiry_entered_on(und, day)
             if hit is None or hit[0] <= last:
@@ -317,18 +375,39 @@ def record_open(conn: sqlite3.Connection, *, now: datetime) -> dict:
             if prev not in close.index or prev not in have_vix or not np.isfinite(es.sigma_before(close, day)):
                 waiting.append(f"{und} {hit[0]}")                         # the closes are not in yet
                 continue
-            rows = simulate(und, hit[0], day, hit[1], close, vix_before(conn, day), settled=False)
+            rows = simulate(und, hit[0], day, hit[1], close, vix_before(conn, day), settled=False, books=missing)
             if not any(r["status"] == "open" or str(r["reason"]).startswith("gate") for r in rows):
                 waiting.append(f"{und} {hit[0]}: {rows[0]['reason']}")    # quotes not readable yet: try again
                 continue
             cols = [c for c in COLUMNS if c not in ("period", "source", "close_exit", "settle", "gross_rs", "charges_rs",
                                                     "net_rs", "strategy_version")]
             stamp = now.isoformat(timespec="seconds")
+            cols.append("code")
             conn.executemany(f"INSERT OR REPLACE INTO portfolio_mgmt_open ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                             [tuple({**r, "updated_at": stamp}.get(c) for c in cols) for r in rows])
+                             [tuple({**r, "updated_at": stamp, "code": hit[1]}.get(c) for c in cols) for r in rows])
             conn.commit()
             done.append(f"{und} {hit[0]}")
+    _check_booking(conn, now)
     return {"done": done, "waiting": waiting}
+
+
+def _check_booking(conn: sqlite3.Connection, now: datetime) -> None:
+    """The evening before expiry: mark the open rows whose profit was booked at 15:25. Display only; the settled event
+    works it out again from the same quotes."""
+    cur = conn.execute("SELECT rowid, und, expiry, book, code, call_strike, put_strike, call_in, put_in "
+                       "FROM portfolio_mgmt_open WHERE status='open' AND code IS NOT NULL AND checked_on IS NULL")
+    for rid, und, expiry, book, code, kc, kp, c_in, p_in in cur.fetchall():
+        share = BOOKS.get(book, {}).get("book_at", {}).get(und)
+        mid = _trading_day_before(date.fromisoformat(expiry)).isoformat()
+        if not share or (now.date().isoformat(), now.time()) < (mid, time(15, 35)):
+            continue
+        asks = _buy_back(und, mid, code, [("C", 0, -1, kc, c_in), ("P", 0, -1, kp, p_in)])
+        if asks is None:
+            continue                                                  # not readable yet: try again on the next pass
+        hit = sum(asks.values()) <= share * (c_in + p_in) + 1e-9
+        conn.execute("UPDATE portfolio_mgmt_open SET checked_on=?, booked_on=?, call_out=?, put_out=? WHERE rowid=?",
+                     (mid, mid if hit else None, asks["C"] if hit else None, asks["P"] if hit else None, rid))
+    conn.commit()
 
 
 def open_rows(conn: sqlite3.Connection, book: str, now: datetime | None = None) -> list[dict]:
@@ -354,14 +433,17 @@ def run_backfill(conn: sqlite3.Connection, *, end_date: str, now: datetime, limi
             update_vix(conn, kite, now.date())
         except Exception as exc:                                      # noqa: BLE001 - stored VIX may be enough
             vix_error = f"{type(exc).__name__}: {exc}"[:200]
-    done_keys = {(r[0], r[1]) for r in conn.execute("SELECT DISTINCT und, expiry FROM portfolio_mgmt_events")}  # Row-safe
+    have = {}                                                         # {(und, expiry): books recorded}; a new book fills its own gaps
+    for r in conn.execute("SELECT und, expiry, book FROM portfolio_mgmt_events"):
+        have.setdefault((r[0], r[1]), set()).add(r[2])
     have_vix = {r[0] for r in conn.execute("SELECT trade_date FROM portfolio_mgmt_vix")}
     todo, waiting = [], []
     start = (date.fromisoformat(BIDASK_FROM) + timedelta(days=1)).isoformat()
     for und in UNDS:
         close = es.closes(conn, und)
         for expiry, code in events(und, start, end_date, close):
-            if (und, expiry) in done_keys:
+            missing = [b for b in BOOKS if b not in have.get((und, expiry), ())]
+            if not missing:
                 continue
             if expiry == now.date().isoformat() and now.time() < time(15, 35):
                 continue
@@ -372,11 +454,11 @@ def run_backfill(conn: sqlite3.Connection, *, end_date: str, now: datetime, limi
             if expiry not in close.index or not np.isfinite(es.sigma_before(close, entry)) or not prev or prev[-1] not in have_vix:
                 waiting.append(f"{und} {expiry}")
                 continue
-            todo.append((expiry, und, entry, code))
+            todo.append((expiry, und, entry, code, missing))
     done, errors = [], {}
-    for expiry, und, entry, code in sorted(todo)[:max(1, int(limit))]:
+    for expiry, und, entry, code, missing in sorted(todo)[:max(1, int(limit))]:
         try:
-            _persist(conn, simulate(und, expiry, entry, code, es.closes(conn, und), vix_before(conn, entry)))
+            _persist(conn, simulate(und, expiry, entry, code, es.closes(conn, und), vix_before(conn, entry), books=missing))
             done.append(f"{und} {expiry}")
         except Exception as exc:                                      # noqa: BLE001
             errors[f"{und} {expiry}"] = f"{type(exc).__name__}: {exc}"
@@ -418,7 +500,7 @@ def summary(rows: list[dict]) -> dict:
                 "sensex_rs": sum(float(r["net_rs"]) for r in closed if r["und"] == "SENSEX"),
                 "worst_week_rs": float(vals.min()), "max_dd_rs": float((eq - np.maximum.accumulate(eq)).min()),
                 "worst_event": f"{worst['und']} {worst['expiry']}", "worst_event_rs": float(worst["net_rs"]),
-                "pct_capital": float(vals.sum() / CAPITAL * 100), "fund_rs": FUND_WEEK * len(vals)})
+                "pct_capital": float(vals.sum() / CAPITAL * 100), "fund_rs": FUND_WEEK * len(vals), "booked": sum(1 for r in closed if r.get("booked_on"))})
     return out
 
 
