@@ -9,7 +9,17 @@
       #portfolio-mgmt-view .cap-table td small { display:block; font-size:11px; }
       #portfolio-mgmt-view .cap-table .cap-row td { font-weight:600; }
       #portfolio-mgmt-view .cap-table .cap-row small { font-weight:400; }
-      @media (max-width:600px) { #portfolio-mgmt-view .cap-table .perf td, #portfolio-mgmt-view .cap-table .perf th { padding:6px; font-size:12px; } }
+      /* the site turns tables into stacked cards on a phone; this one stays a table, and the fund columns are a swipe away */
+      @media (max-width:800px) {
+        #portfolio-mgmt-view .cap-table .perf { display:table; table-layout:auto; }
+        #portfolio-mgmt-view .cap-table .perf thead { display:table-header-group; position:static; clip-path:none; }
+        #portfolio-mgmt-view .cap-table .perf tbody { display:table-row-group; }
+        #portfolio-mgmt-view .cap-table .perf tbody tr { display:table-row; }
+        #portfolio-mgmt-view .cap-table .perf th, #portfolio-mgmt-view .cap-table .perf tbody td { padding:6px !important; font-size:12px; }
+        #portfolio-mgmt-view .cap-table .perf tbody td { display:table-cell; text-align:right !important; }
+        #portfolio-mgmt-view .cap-table .perf tbody td:first-child { text-align:left !important; white-space:normal; overflow-wrap:normal; min-width:86px; }
+        #portfolio-mgmt-view .cap-table .perf tbody td::before { content:none; }
+      }
     </style>
     {% set pm = portfolio_mgmt_stats or {} %}
     {% set one = pm.books[pm.book] if pm.book and pm.books else none %}
@@ -50,8 +60,8 @@
       Of the {{ rs(c.net_rs) }} change, <strong>{{ rs(c.replayed_rs) }} is back-filled</strong> (worked out afterwards on old prices, never earned) and
       <strong>{% if c.forward_events %}{{ rs(c.forward_rs) }} is from the forward paper test{% else %}nothing yet is from the forward paper test{% endif %}</strong>{% if one %}, which takes entries from {{ began }}{% endif %}.
       {% if pm.filtered %}<strong class="amber">The date filter does not change this table: it always covers the book's whole life, so it will not match the filtered figures below.</strong>{% else %}This table always covers the book's whole life; the date filter does not change it.{% endif %}</p>
-    <div class="x-table cap-table"><table class="perf"><thead><tr><th>Month</th><th>P&amp;L &#8377;</th><th>Capital at<br>month end &#8377;</th>
-      <th>Fund &#8377;<br>(assumed)</th><th>Capital<br>with fund &#8377;</th></tr></thead><tbody>
+    <div class="x-table cap-table"><table class="perf"><thead><tr><th>Month</th><th>P&amp;L &#8377;</th><th>Capital at <br>month end &#8377;</th>
+      <th>Fund &#8377; <br>(assumed)</th><th>Capital <br>with fund &#8377;</th></tr></thead><tbody>
       <tr class="cap-row"><td>Started with<small class="muted">&#8377;1 Cr</small></td><td></td><td>{{ rs(c.start) }}</td><td></td><td>{{ rs(c.start) }}</td></tr>
       {% for m in c.months %}<tr><td>{{ m.month }}<small class="{{ 'amber' if m.kind in ('replayed', 'mixed') else 'muted' }}">{{ {'replayed': 'back-filled', 'mixed': 'part back-filled, part forward', 'forward': 'forward', 'none': 'no closed trade'}[m.kind] }}</small></td>
         <td class="{{ tone(m.net_rs) }}">{{ rs(m.net_rs) }}<small>{{ "%+.2f"|format(m.pct) }}%</small>{% if m.kind == 'mixed' %}<small class="muted">back-filled {{ rs(m.replayed_rs) }}</small><small class="muted">forward {{ rs(m.forward_rs) }}</small>{% endif %}</td>
