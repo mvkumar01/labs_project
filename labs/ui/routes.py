@@ -429,6 +429,7 @@ LIVE_TABS = {
     "crypto_xs_c": "Crypto taker · crypto only",
     "crypto_xs_trend": "Crypto trend · BTC/ETH",
     "crypto_xs_combo": "Crypto taker + trend",
+    "crypto_xs_flowcash": "Crypto flow + cash trend",
     "crudem_combo": "CRUDEOILM Combo (6 rules)",
     "crudem_trailing": "CRUDEOILM Combo · trailing (simulated)",
     "gold_cci": "GOLD CCI short",
@@ -506,6 +507,7 @@ def live_strategy():
     crypto_xs_rows, crypto_xs_book, crypto_xs_stats = [], [], {}
     crypto_xs_c_rows, crypto_xs_c_book, crypto_xs_c_stats = [], [], {}
     ct_rows, ct_stats = [], {}
+    flowcash = {}
     iron_fly_rows, iron_fly_trades, iron_fly_stats = [], [], {}
     overlay_version = {
         "alpha_v211b": "2.11 - champion replay (B)",
@@ -996,6 +998,15 @@ def live_strategy():
             except Exception as exc:
                 if "no such table" not in str(exc):
                     ct_stats = {"error": str(exc)}
+
+        # Crypto taker flow + long-or-cash trend, size ceiling 1.5 (paper): its own ledger and tab.
+        if active_live_tab == "crypto_xs_flowcash":
+            try:
+                from labs.engine.crypto_flowcash_tracker import tab_data as flowcash_tab_data
+                flowcash = flowcash_tab_data(conn, date_clause, date_params)
+            except Exception as exc:
+                if "no such table" not in str(exc):
+                    flowcash = {"error": str(exc)}
 
         # Crypto taker imbalance, crypto-only twin (paper): same panels, its own ledger and tab.
         if active_live_tab == "crypto_xs_c":
@@ -1738,6 +1749,7 @@ def live_strategy():
         crypto_xs_c_stats=crypto_xs_c_stats,
         ct_rows=ct_rows,
         ct_stats=ct_stats,
+        flowcash=flowcash,
         iron_fly_rows=iron_fly_rows,
         iron_fly_trades=iron_fly_trades,
         iron_fly_stats=iron_fly_stats,

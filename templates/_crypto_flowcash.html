@@ -1,0 +1,105 @@
+{# Crypto taker flow + long-or-cash BTC/ETH trend, size ceiling 1.5 (paper): labs/engine/crypto_flowcash_tracker.py #}
+    <section id="crypto-flowcash-view">
+    <style>
+      #crypto-flowcash-view { min-width:0; max-width:100%; }
+      #crypto-flowcash-view .crypto-table { width:100%; max-width:100%; overflow-x:auto; margin:12px 0; }
+      #crypto-flowcash-view .perf { width:max-content; min-width:100%; }
+      #crypto-flowcash-view .perf td, #crypto-flowcash-view .perf th { white-space:nowrap; }
+      #crypto-flowcash-view .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
+      #crypto-flowcash-view .cards > * { min-width:0; overflow-wrap:anywhere; }
+      #crypto-flowcash-view .formula { white-space:normal; font-family:inherit; }
+    </style>
+    {% set st = flowcash.get('stats', {}) %}
+    <h1>Crypto flow + cash trend (paper)</h1>
+    <p class="sub">Two halves at equal risk. <strong>Flow:</strong> among the {{ st.top or 50 }} most traded Binance coins, long the ones
+      buyers are pushing hardest over the last day and week, short the ones sellers are, equal money each side, at most
+      {{ "%.0f"|format(100 * (st.coin_cap or 0.06)) }}% in a coin before sizing. <strong>Trend:</strong> BTC and ETH, long above the 50-day average (half size
+      below the 200-day), otherwise cash. Sized for about 10% yearly volatility, and all positions together never more than
+      <strong>{{ st.ceiling or 1.5 }}&times; the account</strong>. Decided at 00:00 UTC, traded at 01:00 UTC,
+      {{ "%.0f"|format(st.cost_bps or 10) }} bps a side plus funding.</p>
+
+    <div class="formula">
+      Evidence status: <strong>on test, not a proven edge</strong>. All history to August 2026 was used to choose this rule, so only the
+      days from <strong>{{ st.forward_from or 'the start date' }}</strong> count. In the back test (1.5&times; ceiling, after costs): 20.6% a year with a 15.1% worst
+      fall in 2021&ndash;23, 21.8% a year with a 17.3% worst fall in January 2024 &ndash; August 2026; it lost 9.5% in 2022. Its lead over the
+      existing taker + trend pair was 5.9% a year, with a likely range of &minus;4.4% to +16.8%. The rule is fixed. Paper only: no exchange
+      account is involved.
+    </div>
+
+    {% if flowcash.get('error') %}
+      <p class="empty">Book unavailable ({{ flowcash.error }}).</p>
+    {% elif not st %}
+      <p class="empty">Not built yet. The paper loop builds this book after the taker book's next update.</p>
+    {% else %}
+      {% set f = st.forward %}{% set pr = st.parity %}{% set lt = st.latest %}
+      <div class="cards">
+        <div class="card"><div class="k">Paper equity</div>
+          <div class="v {{ 'green' if st.equity > st.equity_start else ('red' if st.equity < st.equity_start else '') }}">${{ "{:,.0f}".format(st.equity) }}</div>
+          <div class="sub-k">from ${{ "{:,.0f}".format(st.equity_start) }} on {{ st.forward_from }}; last finished day {{ st.last_done.decision_date if st.last_done else '—' }}</div></div>
+        <div class="card"><div class="k">Forward result</div>
+          <div class="v {{ 'green' if f.days and f.net_pct>0 else ('red' if f.days and f.net_pct<0 else '') }}">{{ "%+.2f"|format(f.net_pct) ~ '%' if f.days else '—' }}</div>
+          <div class="sub-k">{% if f.days %}{{ f.days }} days, {{ f.up_days }} up; deepest fall {{ "%.2f"|format(f.max_drawdown_pct) }}%{% else %}first decision {{ st.forward_from }} 00:00 UTC; each result arrives about two days later{% endif %}</div></div>
+        <div class="card"><div class="k">Money in positions</div>
+          <div class="v">{{ "%.2f"|format(lt.exposure) ~ '×' if lt else '—' }}</div>
+          <div class="sub-k">{% if lt %}highest so far {{ "%.2f"|format(st.highest_size) }}&times;; ceiling {{ st.ceiling }}&times; used on {{ st.ceiling_days }} day{{ '' if st.ceiling_days == 1 else 's' }}{% else %}ceiling {{ st.ceiling }}&times;{% endif %}</div></div>
+        <div class="card"><div class="k">Check against research</div>
+          <div class="v {{ 'green' if pr.ok else 'red' }}">{{ pr.match }} of {{ pr.want }} days</div>
+          <div class="sub-k">1 June &ndash; 30 August 2026, day by day{% if pr.largest is not none %}; largest difference {{ "%.6f"|format(100 * pr.largest) }}%{% endif %}. Checks the code only</div></div>
+        <div class="card"><div class="k">Data</div>
+          <div class="v">{{ st.state.data_through or '—' }}</div>
+          <div class="sub-k">prices through this UTC day; actual funding through {{ st.state.funding_through or '—' }}{% if st.state.error %}; <span class="red">last build failed: {{ st.state.error }}</span>{% endif %}</div></div>
+      </div>
+      <p class="note">1 September 2026 to the day before the start was only used to work out position sizes. Its results are not kept or
+        shown, and say nothing about the rule.</p>
+
+      {% if f.months %}
+      <h2 style="margin-top:24px">Months</h2>
+      <div class="crypto-table" tabindex="0" role="region" aria-label="Scrollable monthly results"><table class="perf">
+        <thead><tr><th>Month</th><th>Days</th><th>Net (compounded)</th><th>Price moves</th><th>Funding</th><th>Costs</th><th>Estimated funding days</th></tr></thead>
+        <tbody>
+        {% for m in f.months %}
+          <tr><td>{{ m.month }}</td><td>{{ m.days }}</td>
+            <td class="{{ 'green' if m.net_pct>0 else ('red' if m.net_pct<0 else '') }}">{{ "%+.2f"|format(m.net_pct) }}%</td>
+            <td>{{ "%+.2f"|format(m.gross_pct) }}%</td><td>{{ "%+.2f"|format(m.funding_pct) }}%</td><td>{{ "%+.2f"|format(-m.cost_pct) }}%</td>
+            <td>{{ m.estimated_days }}</td></tr>
+        {% endfor %}
+        </tbody></table></div>
+      {% endif %}
+
+      <h2 style="margin-top:24px">Day by day</h2>
+      {% if flowcash.rows %}
+      <div class="crypto-table" tabindex="0" role="region" aria-label="Scrollable daily results"><table class="perf">
+        <thead><tr><th>Decision (00:00 UTC)</th><th>BTC</th><th>ETH</th><th>Coins long / short</th><th>Money in positions</th><th>Flow half</th>
+          <th>Trend half</th><th>Costs</th><th>Net</th><th>Equity</th><th>Funding</th></tr></thead>
+        <tbody>
+        {% for d in flowcash.rows %}
+          <tr><td>{{ d.decision_date }}</td>
+            <td>{{ "%+.2f"|format(d.btc_weight) }}&times;</td><td>{{ "%+.2f"|format(d.eth_weight) }}&times;</td><td>{{ d.n_long }} / {{ d.n_short }}</td>
+            <td>{{ "%.2f"|format(d.exposure) }}&times;{% if d.ceiling_used %} <span class="amber">(cut from {{ "%.2f"|format(d.size_before) }}&times;)</span>{% endif %}</td>
+            <td>{{ "%+.2f"|format(100 * d.flow_pnl) ~ '%' if d.flow_pnl is not none else '—' }}</td>
+            <td>{{ "%+.2f"|format(100 * d.trend_pnl) ~ '%' if d.trend_pnl is not none else '—' }}</td>
+            <td>{{ "%.2f"|format(-100 * d.cost) }}%</td>
+            <td class="{{ 'green' if (d.net or 0)>0 else ('red' if (d.net or 0)<0 else '') }}">{{ "%+.2f"|format(100 * d.net) ~ '%' if d.net is not none else 'holding' }}</td>
+            <td>{{ "${:,.0f}".format(d.equity) if d.equity else '—' }}</td>
+            <td class="{{ 'amber' if d.funding_source != 'actual' else 'muted' }}">{{ d.funding_source }}</td></tr>
+          {% if d.flags %}<tr><td colspan="11" class="amber">{{ d.flags }}</td></tr>{% endif %}
+        {% endfor %}
+        </tbody></table></div>
+      {% else %}
+      <p class="empty">{{ 'No days in the selected date range.' if st.filtered else 'No forward days yet. The first decision is ' ~ st.forward_from ~ ' at 00:00 UTC.' }}</p>
+      {% endif %}
+
+      {% if flowcash.positions %}
+      <h2 style="margin-top:24px">Positions decided {{ flowcash.positions[0].decision_date }}</h2>
+      <div class="crypto-table" tabindex="0" role="region" aria-label="Scrollable positions"><table class="perf">
+        <thead><tr><th>Coin</th><th>Share of account</th><th>Flow part</th><th>Trend part</th><th>Price at 01:00</th></tr></thead>
+        <tbody>
+        {% for p in flowcash.positions %}
+          <tr><td>{{ p.symbol }}</td><td class="{{ 'green' if p.weight>0 else 'red' }}">{{ "%+.2f"|format(100 * p.weight) }}%</td>
+            <td>{{ "%+.2f"|format(100 * p.flow_part) }}%</td><td>{{ "%+.2f"|format(100 * p.trend_part) }}%</td>
+            <td>{{ "{:,.6g}".format(p.entry_price) if p.entry_price else '—' }}</td></tr>
+        {% endfor %}
+        </tbody></table></div>
+      {% endif %}
+    {% endif %}
+    </section>

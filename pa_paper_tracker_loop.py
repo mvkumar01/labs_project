@@ -115,6 +115,7 @@ def main() -> None:
     from labs.engine.btc_rsi_roc_tracker import run_live as run_btc_rsi_roc_live
     from labs.engine.crypto_xs_tracker import run_live as run_crypto_xs_live
     from labs.engine.crypto_trend_tracker import run_live as run_crypto_trend_live
+    from labs.engine.crypto_flowcash_tracker import run_live as run_crypto_flowcash_live
     from labs.services.paper_trade_alerts import emit_paper_trade_alerts
     from labs.engine import tick_replay
     from labs.engine.nifty_expiry_sale_tracker import BOOKS as EXPIRY_SALE_BOOKS
@@ -189,6 +190,7 @@ def main() -> None:
         "btc_rsi_roc": None,
         "crypto_xs": None,
         "crypto_trend": None,
+        "crypto_flowcash": None,
         "tick_post_close": None,
     }
     if hasattr(os, "nice"):
@@ -370,6 +372,13 @@ def main() -> None:
                 last_log["crypto_trend"] = res
         except Exception as exc:
             print(f"[paper-loop:crypto_trend] error: {type(exc).__name__}: {exc}", flush=True)
+        try:
+            res = run_crypto_flowcash_live(now)
+            if res != last_log["crypto_flowcash"]:
+                print(f"[paper-loop:crypto_flowcash] {now.strftime('%H:%M')} {res}", flush=True)
+                last_log["crypto_flowcash"] = res
+        except Exception as exc:
+            print(f"[paper-loop:crypto_flowcash] error: {type(exc).__name__}: {exc}", flush=True)
         round_wall, round_cpu = _time.monotonic() - round_wall, _time.process_time() - round_cpu
         if round_wall >= POLL_MARKET:
             print(f"[paper-loop] round took {round_wall:.0f}s (cpu {round_cpu:.0f}s)", flush=True)

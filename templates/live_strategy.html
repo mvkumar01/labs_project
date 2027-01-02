@@ -193,6 +193,8 @@
 
     {% elif active_live_tab in ['crypto_xs_trend', 'crypto_xs_combo'] %}
     {% include '_crypto_trend.html' %}
+    {% elif active_live_tab == 'crypto_xs_flowcash' %}
+    {% include '_crypto_flowcash.html' %}
     {% elif active_live_tab == 'crypto_xs_c' %}
     {% include '_crypto_xs_c.html' %}
     {% elif active_live_tab == 'crypto_xs' %}

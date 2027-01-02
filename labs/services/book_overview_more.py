@@ -90,6 +90,8 @@ MORE_BOOKS = {
     "crypto_xs": {"label": "Crypto taker imbalance", "instrument": "Binance USDT perpetuals", "size": "$100,000 simulated equity"},
     "crypto_xs_trend": {"label": "Crypto trend · BTC/ETH", "instrument": "Binance BTC/ETH perpetuals", "size": "$100,000 simulated equity"},
     "crypto_xs_combo": {"label": "Crypto taker + trend", "instrument": "Binance USDT perpetuals", "size": "$100,000 simulated equity"},
+    "crypto_xs_flowcash": {"label": "Crypto flow + cash trend", "instrument": "Binance USDT perpetuals, crypto contracts",
+                           "size": "$100,000 simulated equity"},
     "crypto_xs_c": {"label": "Crypto taker imbalance · crypto only", "instrument": "Binance USDT perpetuals, crypto contracts",
                     "size": "$100,000 simulated equity"},
 }
@@ -342,6 +344,9 @@ def _crypto(conn, today: str, key: str = "crypto_xs") -> dict:
             "Today is unavailable until that hold is complete; archive publication can lag.")
     if provisional:
         note += " Equity is provisional because a historical quote or settlement is unresolved."
+    if key == "crypto_xs_flowcash":
+        from labs.engine.crypto_flowcash_tracker import FORWARD_FROM
+        note = f"On test from {FORWARD_FROM}; positions never above 1.5 times the account. " + note
     if key == "crypto_xs_c":
         note = ("Same rule, Binance TradFi perpetuals (stocks, ETFs, commodities) left out. Defined 18 Oct 2026 after "
                 "seeing the data; only decisions from 19 Oct are its test. " + note)
@@ -464,6 +469,7 @@ def more_cards(conn: sqlite3.Connection, today: str, skip=None) -> list[dict]:
         "crypto_xs_c": lambda: _crypto(conn, today, "crypto_xs_c"),
         "crypto_xs_trend": lambda: _crypto(conn, today, "crypto_xs_trend"),
         "crypto_xs_combo": lambda: _crypto(conn, today, "crypto_xs_combo"),
+        "crypto_xs_flowcash": lambda: _crypto(conn, today, "crypto_xs_flowcash"),
     }
     skip = skip or (lambda key, tab: False)
     cards = []
