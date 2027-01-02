@@ -461,9 +461,20 @@ def build_reports(conn,key,date_from=None,date_to=None,*,title=None,page=1,per_p
 def filter_overview(conn, cards, start, end, titles):
     """Keep account status private; scope simulated card figures to the filter."""
     output=[]
+    gold_stats=None
     for original in cards:
         card=dict(original)
         key=card.get('tab',card['key'])
+        if key=='gold_breakout':
+            if gold_stats is None:
+                from labs.engine.gold_breakout_paper import tab_data
+                gold_stats={book['key']:book['market'] for book in tab_data(start,end)['books']}
+            stats=gold_stats[card['key'].removeprefix('gold_breakout_')]
+            card.update(total_net=stats['net'],win_pct=stats['win_traded'],win_days=stats['wins'],
+                        active_days=stats['trades'],trades=stats['trades'],sessions=stats['days'],
+                        note=f"Win of all market days: {stats['win_all']}% · {stats['no_trade']} no-trade days" if stats['days'] else 'No forward observations in selected dates')
+            output.append(card)
+            continue
         if card.get('no_figures') or key not in SOURCES:
             output.append(card)
             continue

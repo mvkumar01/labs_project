@@ -430,12 +430,16 @@ LIVE_TABS = {
     "crypto_xs_trend": "Crypto trend · BTC/ETH",
     "crypto_xs_combo": "Crypto taker + trend",
     "crudem_combo": "CRUDEOILM Combo (6 rules)",
-    "crudem_trailing": "CRUDEOILM Combo · trailing (paper)",
+    "crudem_trailing": "CRUDEOILM Combo · trailing (simulated)",
     "gold_cci": "GOLD CCI short",
     "gold_cci_v2": "Gold CCI V2 · 3%",
+    "gold_breakout": "Gold breakout · three simulated versions",
     "crudeoilm_ma20": "CRUDEOILM EMA20",
     "crudeoilm_keltner": "CRUDEOILM Keltner/Star",
 }
+
+# These multi-version/portfolio tabs render their own performance tables.
+CUSTOM_REPORT_TABS = {"gold_breakout", "pm_low", "pm_low275", "pm_mid", "pm_high"}
 
 
 @labs_bp.route("/live")
@@ -462,6 +466,7 @@ def live_strategy():
     crudem_comparison = {}
     crudem_trailing_rows, crudem_trailing_trades, crudem_trailing_stats = [], [], {}
     gold_cci_rows, gold_cci_trades, gold_cci_stats = [], [], {}
+    gold_breakout_data = {}
     gold_cci_v2_rows = []
     proposer_px_rows, proposer_px_trades, proposer_px_stats = [], [], {}
     proposer_v3_rows, proposer_v3_trades, proposer_v3_stats = [], [], {}
@@ -1485,13 +1490,6 @@ def live_strategy():
             if active_live_tab == "sensex_alpha" and "no such table" not in str(exc):
                 sensex_stats = {"error": str(exc)}
 
-        if active_live_tab == "overview":
-            from labs.services.book_overview import build_overview
-            overview_cards = build_overview(conn, skip=archived_card)
-            if date_from or date_to:
-                from labs.services.strategy_report import filter_overview
-                overview_cards = filter_overview(conn, overview_cards, date_from, date_to, LIVE_TABS)
-
         # ── Basket replay (v2.11 signals re-priced as multi-leg structures) ──
         try:
             from labs.engine.basket_replay import BASKETS, pending_dates
@@ -1544,13 +1542,26 @@ def live_strategy():
 
     except Exception as exc:  # never 500 the page if the table is empty/new
         stats = {"error": str(exc)}
+    if active_live_tab == "gold_breakout":
+        from labs.engine.gold_breakout_paper import tab_data as gold_breakout_tab_data
+        gold_breakout_data = gold_breakout_tab_data(date_from, date_to)
+    if active_live_tab == "overview":
+        from labs.services.book_overview import build_overview
+        overview_conn = get_conn()
+        try:
+            overview_cards = build_overview(overview_conn, skip=archived_card)
+            if date_from or date_to:
+                from labs.services.strategy_report import filter_overview
+                overview_cards = filter_overview(overview_conn, overview_cards, date_from, date_to, LIVE_TABS)
+        finally:
+            overview_conn.close()
     from labs.services.strategy_report import build_reports
     report_panels, report_error = [], None
     try:
         report_page = max(1, int(request.args.get("report_page", 1)))
     except (ValueError, TypeError):
         report_page = 1
-    if active_live_tab not in {"overview", "archive"}:
+    if active_live_tab not in {"overview", "archive"} | CUSTOM_REPORT_TABS:
         report_conn = get_conn()
         try:
             report_panels = build_reports(report_conn, active_live_tab, date_from, date_to,
@@ -1616,6 +1627,7 @@ def live_strategy():
         gold_cci_rows=gold_cci_rows,
         gold_cci_trades=gold_cci_trades,
         gold_cci_stats=gold_cci_stats,
+        gold_breakout_data=gold_breakout_data,
         gold_cci_v2_rows=gold_cci_v2_rows,
         proposer_px_rows=proposer_px_rows,
         proposer_px_trades=proposer_px_trades,

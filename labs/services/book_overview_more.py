@@ -46,7 +46,7 @@ MORE_BOOKS = {
     "proposer_nifty_v5": {"label": "Nifty Scalper V1", "instrument": "NIFTY options", "size": "Rs 12L a trade"},
     "proposer_nifty_v3": {"label": "Nifty Scalper V3", "instrument": "NIFTY options", "size": "Rs 12L a trade, prints every 3 min"},
     "proposer_nifty_v3_reverse": {"label": "Nifty Scalper V3 Reverse", "instrument": "NIFTY options", "size": "Rs 12L a trade, opposite option to V3"},
-    "proposer_nifty_v3_pclock": {"label": "Nifty Scalper V3 (Pramanaa timing)", "instrument": "NIFTY options", "size": "Rs 12L a trade, paper only"},
+    "proposer_nifty_v3_pclock": {"label": "Nifty Scalper V3 (Pramanaa timing)", "instrument": "NIFTY options", "size": "Rs 12L a trade, simulated"},
     "proposer_nifty_v4": {"label": "Nifty Scalper V4", "instrument": "NIFTY options", "size": "Rs 12L a trade, prints every 3 min, entry blocks"},
     "proposer_nifty_v4_dt25": {"label": "Nifty Scalper V4 2.5%", "instrument": "NIFTY options", "size": "Rs 12L a trade, 2.5% day target"},
     "proposer_nifty_scalper_v5": {"label": "Nifty Scalper V5", "instrument": "NIFTY options", "size": "Rs 12L a trade, 2.5% day target and spot floor"},
@@ -78,9 +78,12 @@ MORE_BOOKS = {
     "pm_high": {"label": "Portfolio High · iron condor", "instrument": "NIFTY + SENSEX options, expiries",
                 "size": "Rs 1 Cr · 140 NIFTY / 147 SENSEX lots a leg"},
     "crudem_combo": {"label": "CRUDEOILM Combo (6 rules)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
-    "crudem_trailing": {"label": "CRUDEOILM Combo · trailing (paper)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
+    "crudem_trailing": {"label": "CRUDEOILM Combo · trailing (simulated)", "instrument": "CRUDEOILM futures", "size": "1 lot · 10 barrels"},
     "gold_cci": {"label": "GOLD CCI short", "instrument": "GOLD futures", "size": "1 lot"},
     "gold_cci_v2": {"label": "Gold CCI V2 · 3%", "instrument": "GOLD futures", "size": "1 lot · 3% daily net target"},
+    "gold_breakout_champion": {"label": "Gold breakout · Champion", "instrument": "GOLD futures", "size": "1 lot · 1 kg", "tab": "gold_breakout"},
+    "gold_breakout_refined": {"label": "Gold breakout · Refined", "instrument": "GOLD futures", "size": "1 lot · 1 kg", "tab": "gold_breakout"},
+    "gold_breakout_refresh80": {"label": "Gold breakout · Monthly refresh 80%", "instrument": "GOLD futures", "size": "1 lot · 1 kg", "tab": "gold_breakout"},
     "infy_tcs_pair": {"label": "INFY / TCS pair", "instrument": "INFY and TCS shares", "size": "Rs 10 lakh a leg"},
     "risk_core": {"label": "Risk core · trend × vol", "instrument": "NIFTY, BANK NIFTY, BTC, ETH, crude",
                   "size": "Rs 10 lakh, five sleeves"},
@@ -480,6 +483,28 @@ def more_cards(conn: sqlite3.Connection, today: str, skip=None) -> list[dict]:
         except Exception as exc:                                # noqa: BLE001 - live.db absent or no tables yet
             cards.append({"key": args[0], "label": args[1], "instrument": args[2], "size": "1 lot", "tab": args[4],
                           "status": "Waiting", "kind": "Dry run", "error": str(exc)})
+    from labs.engine.gold_breakout_paper import tab_data as gold_breakout_data
+    try:
+        for book in gold_breakout_data()["books"]:
+            key = "gold_breakout_" + book["key"]
+            if skip(key, "gold_breakout"):
+                continue
+            rows = book["rows"]
+            stats = book["market"]
+            daily = [{"trade_date": r["trade_date"], "net": (r.get("market") or {}).get("net") or 0}
+                     for r in rows if r["market_session"]]
+            opened = next((r for r in rows if r["status"] == "open"), None)
+            card = _card(key, MORE_BOOKS[key], daily, today, capital=None, kind="Simulated",
+                         position=("Long" if opened["market"]["side"]==1 else "Short") if opened else "Flat",
+                         trades=stats["trades"])
+            card.update(status="Halted" if book["halt"] else "Running" if rows else "Waiting",
+                        active_days=stats["trades"], win_pct=stats["win_traded"], win_days=stats["wins"],
+                        note=f"Win of all market days: {stats['win_all']}% · {stats['no_trade']} no-trade days" if stats["days"] else "Awaiting forward observations")
+            cards.append(card)
+    except Exception as exc:
+        for key in ("gold_breakout_champion", "gold_breakout_refined", "gold_breakout_refresh80"):
+            if not skip(key, "gold_breakout"):
+                cards.append({"key":key,**MORE_BOOKS[key],"status":"Waiting","kind":"Simulated","error":str(exc)})
     try:
         if not all(skip(key, None) for key in ("live_proposer", "live_nifty", "live_gold")):
             cards.extend(c for c in _real_money() if not skip(c["key"], None))

@@ -1,0 +1,61 @@
+{% macro money(v) %}{% if v is not none %}<span class="{{ 'green' if v>0 else ('red' if v<0 else '') }}">₹{{ '{:,.0f}'.format(v) }}</span>{% else %}—{% endif %}{% endmacro %}
+{% macro pct(v) %}{{ '%.1f%%'|format(v) if v is not none else '—' }}{% endmacro %}
+{% macro pf(s) %}{{ '%.2f'|format(s.pf) if s.pf is not none else ('∞' if s.wins else '—') }}{% endmacro %}
+{% macro metrics(s) %}
+<td>{{ s.days }}</td><td>{{ s.trades }}</td><td>{{ s.no_trade }}</td><td>{{ s.incomplete + s.open_trades }}</td>
+<td>{{ pct(s.win_traded) }}</td><td>{{ pct(s.win_all) }}</td><td>{{ money(s.net) }}</td><td>{{ pf(s) }}</td><td>{{ money(s.drawdown) }}</td><td>{{ money(s.worst) }}</td>
+{% endmacro %}
+<h1>Gold breakout · simulated execution comparison</h1>
+<p class="sub">MCX GOLD, one 1 kg lot. First 10 minutes from 09:00, first 1-minute close outside the range, directional CPR, entry by 13:00 and exit at 23:15. Forward recording starts {{ gold_breakout_data.start }}.</p>
+{% if gold_breakout_data.runtime %}<p class="muted">Runner status {{ gold_breakout_data.runtime.state | replace('_',' ') }} · last heartbeat {{ gold_breakout_data.runtime.updated_at }} IST{% if gold_breakout_data.runtime.symbol %} · {{ gold_breakout_data.runtime.symbol }}{% endif %}{% if gold_breakout_data.runtime.last_quote_at %} · last quote {{ gold_breakout_data.runtime.last_quote_at }} IST{% endif %}{% if gold_breakout_data.runtime.detail %} · {{ gold_breakout_data.runtime.detail }}{% endif %}</p>{% else %}<p class="muted">Awaiting runner heartbeat.</p>{% endif %}
+{% if gold_breakout_data.self_check %}{% set check=gold_breakout_data.self_check %}<p class="{{ 'green' if check.status=='passed' else 'red' }}">Startup recorder check {{ check.status }} · {{ check.checked_at }} IST{% if check.status=='passed' %} · {{ check.result.matched }} matched simulated books · {{ check.result.quote_rows }} synthetic quote records{% endif %}</p>{% endif %}
+<div class="formula">Market-price simulation uses the executable bid or ask observed by the recorder. Official candle replay uses one point of simulated slippage per side. The two ledgers and historical backtests are shown separately.</div>
+<div class="cards">
+{% for book in gold_breakout_data.books %}
+  <div class="card"><div class="k">{{ book.label }}</div>
+    <div class="v">{{ money(book.market.net) }}</div>
+    <div class="sub-k">{{ book.market.trades }} closed / {{ book.market.days }} market days · win {{ pct(book.market.win_traded) }} traded · {{ pct(book.market.win_all) }} all days</div>
+    <div class="sub-k">{{ book.market.no_trade }} no-trade · PF {{ pf(book.market) }} · drawdown {{ money(book.market.drawdown) }}</div>
+    <div class="sub-k">Matched execution gap: {{ '%.1f pts'|format(book.risk.average_gap) if book.risk.average_gap is not none else '—' }} ({{ book.risk.matched }} matched trades)</div>
+    {% if book.halt %}<div class="sub-k red">Halted: {{ book.halt }}</div>{% elif book.risk.review %}<div class="sub-k amber">Execution quality review threshold reached</div>{% endif %}
+  </div>
+{% endfor %}
+</div>
+<h2>Month-wise forward record</h2>
+<p class="muted">Incomplete and open counts are shown separately. Win rates use closed traded days and all observed market sessions respectively.</p>
+{% for book in gold_breakout_data.books %}
+  <h3>{{ book.label }}</h3>
+  {% if not book.months %}<p class="muted">Awaiting forward observations.</p>{% else %}
+  <div style="overflow-x:auto"><table class="perf"><thead><tr><th>Month</th><th>Price basis</th><th>Market days</th><th>Trades</th><th>No trade</th><th>Pending</th><th>Win / traded</th><th>Win / all</th><th>Net P&amp;L</th><th>PF</th><th>Drawdown</th><th>Worst day</th></tr></thead><tbody>
+  {% for m in book.months %}<tr><td>{{ m.month }}</td><td>Observed quote</td>{{ metrics(m.market) }}</tr><tr><td>{{ m.month }}</td><td>Official candles</td>{{ metrics(m.test) }}</tr>{% endfor %}
+  </tbody></table></div>{% endif %}
+{% endfor %}
+<h2>Execution quality and after-close check</h2>
+<p class="muted">Positive gap means the observed entry and exit were collectively worse than the candle replay. Delayed exit fills retain the original trigger level.</p>
+{% for book in gold_breakout_data.books %}
+<h3>{{ book.label }}</h3>
+{% if book.rows %}<div style="overflow-x:auto"><table class="perf"><thead><tr><th>Date</th><th>Contract</th><th>Decision</th><th>OR edge / signal close</th><th>Next candle open</th><th>Market entry / exit</th><th>Exit level / reason</th><th>Test entry / exit</th><th>Delay (s)</th><th>Market P&amp;L</th><th>Test P&amp;L</th><th>Gap (pts)</th><th>Replay check</th></tr></thead><tbody>
+{% for r in book.rows %}<tr><td>{{ r.trade_date }}</td><td>{{ r.symbol or '—' }}</td><td>{{ r.status }}{% if r.reason %} · {{ r.reason }}{% endif %}</td>
+<td>{% if r.decision %}{{ r.decision.high if r.decision.side==1 else r.decision.low }} / {{ r.decision.close }}{% else %}—{% endif %}</td><td>{{ r.test.entry-r.test.side if r.test else '—' }}</td><td>{% if r.market %}{{ r.market.entry }} / {{ r.market.exit if r.market.exit is not none else 'open' }}{% else %}—{% endif %}</td>
+<td>{% if r.market and r.market.exit is not none %}{{ r.market.exit_level }} / {{ r.market.exit_reason }}{% if r.market.exit_delay_s %} ({{ r.market.exit_delay_s }}s delay){% endif %}{% elif r.market and r.market.pending_exit %}{{ r.market.pending_exit.level }} / awaiting {{ r.market.pending_exit.reason }} fill{% else %}—{% endif %}</td><td>{% if r.test %}{{ r.test.entry }} / {{ r.test.exit }} ({{ r.test.reason }}){% else %}—{% endif %}</td><td>{{ r.market.delay_s if r.market else '—' }}</td>
+<td>{{ money(r.market.net if r.market else none) }}</td><td>{{ money(r.test.net if r.test else none) }}</td><td>{{ r.gap_points if r.gap_points is not none else '—' }}</td><td>{{ r.replay_status or 'Pending' }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="muted">No execution observations recorded.</p>{% endif %}
+{% endfor %}
+<details class="strategy-details"><summary>Bid/ask observations (signal, +5s, +15s, +30s, +60s and exit)</summary>
+{% if gold_breakout_data.quotes %}<div style="overflow-x:auto"><table class="perf"><thead><tr><th>Date</th><th>Book</th><th>Event</th><th>Offset (s)</th><th>Observed time</th><th>Exchange time</th><th>Bid</th><th>Bid lots</th><th>Ask</th><th>Ask lots</th><th>Delay cost (pts)</th><th>Status</th></tr></thead><tbody>
+{% for r in gold_breakout_data.quotes %}<tr><td>{{ r.trade_date }}</td><td>{{ r.book }}</td><td>{{ r.event }}</td><td>{{ r.offset_s }}</td><td>{{ r.observed_at or '—' }}</td><td>{{ r.quote.exchange_at if r.quote else '—' }}</td><td>{{ r.quote.bid if r.quote else '—' }}</td><td>{{ r.quote.bid_lots if r.quote else '—' }}</td><td>{{ r.quote.ask if r.quote else '—' }}</td><td>{{ r.quote.ask_lots if r.quote else '—' }}</td><td>{{ r.delay_cost_points if r.delay_cost_points is not none else '—' }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">No observations yet.</p>{% endif %}
+</details>
+<details class="strategy-details"><summary>Frozen monthly exit parameters</summary>
+<p>December Champion and Refined: buy 500/400, protect 25% after +150; sell 1500/500, lock 100 after +150. The December monthly refresh uses target 2000 for both directions, with the same stops and trailing rules.</p>
+{% for plan in gold_breakout_data.plans %}<p>{{ plan.month }} · frozen {{ plan.frozen_at }}</p><pre>{{ plan.plan_json }}</pre>{% endfor %}
+<h3>Contract schedule</h3>
+{% for contract in gold_breakout_data.contracts %}<p>{{ contract.effective_date }} · {{ contract.symbol }} · expires {{ contract.expiry }} · frozen {{ contract.frozen_at }}</p>{% else %}<p class="muted">Awaiting broker contract schedule.</p>{% endfor %}
+</details>
+<details class="strategy-details"><summary>Historical research and December 17–24 candle replay (separate from forward prices)</summary>
+<p class="muted">Backtest through 16 December 2026. Parameters were selected retrospectively; these figures are research evidence.</p>
+{% for book in gold_breakout_data.books %}<h3>{{ book.label }} — {{ money(book.history_total.net) }}</h3><div style="overflow-x:auto"><table class="perf"><thead><tr><th>Month</th><th>Market days</th><th>Trades</th><th>No trade</th><th>Pending</th><th>Win / traded</th><th>Win / all</th><th>Net P&amp;L</th><th>PF</th><th>Drawdown</th><th>Worst day</th></tr></thead><tbody>
+{% for m in book.historical %}<tr><td>{{ m.month }}</td>{{ metrics(m) }}</tr>{% endfor %}</tbody></table></div>{% endfor %}
+<h3>17–24 December 2026 candle-only forward replay</h3>
+<div style="overflow-x:auto"><table class="perf"><thead><tr><th>Book</th><th>Market days</th><th>Trades</th><th>No trade</th><th>Pending</th><th>Win / traded</th><th>Win / all</th><th>Net P&amp;L</th><th>PF</th><th>Drawdown</th><th>Worst day</th></tr></thead><tbody>
+{% for book in gold_breakout_data.books %}<tr><td>{{ book.label }}</td>{{ metrics(book.replay_only) }}</tr>{% endfor %}</tbody></table></div>
+</details>

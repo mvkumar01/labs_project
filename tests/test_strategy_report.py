@@ -108,8 +108,8 @@ def test_missing_prices_and_costs_are_not_fabricated():
 
 
 def test_all_strategy_tabs_have_an_adapter():
-    from labs.ui.routes import LIVE_TABS
-    assert set(LIVE_TABS)-{'overview','archive'} <= set(SOURCES)
+    from labs.ui.routes import LIVE_TABS, CUSTOM_REPORT_TABS
+    assert set(LIVE_TABS)-{'overview','archive'}-CUSTOM_REPORT_TABS <= set(SOURCES)
 
 
 def test_daily_portfolio_does_not_invent_trade_wins():

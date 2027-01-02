@@ -143,7 +143,8 @@ def test_gold_candles_keep_coming_without_a_replay(monkeypatch, tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM gold_cci_daily").fetchone()[0] == 0
 
 
-def test_the_dry_loop_no_longer_steps_gold(monkeypatch):
+def test_the_dry_loop_uses_breakout_instead_of_archived_gold_cci():
     from live import mcx_dry_loop as loop
     src = (ROOT / "live" / "mcx_dry_loop.py").read_text(encoding="utf-8")
-    assert 'runners or [("crudem", cr.Runner())]' in src and loop.cr is not None
+    assert '[("crudem", cr.Runner()), ("gold_breakout", gold_runner)]' in src
+    assert 'gr.Runner()' not in src
